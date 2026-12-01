@@ -201,7 +201,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_split.add_argument("--persona", required=True)
     p_split.set_defaults(func=cmd_split)
 
-    p_extract = sub.add_parser("extract", help="Run LLM extraction (DeepSeek / OpenAI-compatible) for BDE, episodic memories, and eval QA.")
+    p_extract = sub.add_parser("extract", help="Run LLM extraction (DeepSeek / OpenAI-compatible) for BDES core, episodic memories, and eval QA.")
     p_extract.add_argument("--persona", required=True)
     p_extract.add_argument("--stage", choices=["memories", "bde", "eval", "all"], default="all")
     p_extract.add_argument("--max-docs", type=int, default=None, help="Limit documents per split (great for low-cost dry-run).")
@@ -210,7 +210,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_extract.add_argument("--model", default=None, help="Override LLM_MODEL (default: deepseek-chat).")
     p_extract.set_defaults(func=cmd_extract)
 
-    p_export = sub.add_parser("export", help="Export BDE system prompt, Markdown episodic memories, and train/holdout eval files.")
+    p_export = sub.add_parser("export", help="Export BDES system prompt, Markdown episodic memories, and train/holdout eval files.")
     p_export.add_argument("--persona", required=True)
     p_export.add_argument(
         "--dsh-memories-dir",

@@ -4,9 +4,9 @@
 
 核心目标不是堆砌固定台词（静态 Few-shot），而是为**三层认知架构**准备干净、带时间戳、无数据泄漏的结构化资产：
 
-1. **常驻核心认知层（BDE）**：Background（含知识与兴趣边界）/ Decision Procedure / Evaluation。
-2. **混合 RAG 情景记忆层**：独立情景记忆卡片，强制携带真实发生时间（`eventDate`）与逐字本人原话（`evidence`，代码级子串硬校验防幻觉）。
-3. **无梯度学习与校准闭环**：按事件/场次物理隔离的 `train` 练习集与 `holdout` 盲测集（含知识边界拒答负样本），防止 RAG 照抄泄漏。
+1. **常驻核心认知层（BDES）**：Background（含母语与知识边界）/ Decision Procedure / Evaluation / Style（说话风格、语癖、原声短句锚点与去 AI 腔规则）。
+2. **混合 RAG 情景记忆层**：独立情景记忆卡片，强制携带真实发生时间（`eventDate`）与逐字本人原话（`evidence`，代码级子串硬校验防幻觉）；`topic` 与立场摘要按人物母语（`native_language`）统一输出，`evidence` 严格保留原话语言。
+3. **无梯度学习与校准闭环**：按事件/场次物理隔离的 `train` 练习集与 `holdout` 盲测集（按母语第二人称生成，含知识边界拒答负样本），防止 RAG 照抄泄漏。
 
 ## 数据资产隔离
 
@@ -42,7 +42,7 @@ python -m bde_persona_forge split --persona my-persona
 # 调 DeepSeek API 三路抽取（建议先加 --max-docs 3 小批量试跑）
 python -m bde_persona_forge extract --persona my-persona --max-docs 3
 
-# 导出 BDE System Prompt、Markdown 情景记忆（可直接同步给 dsh-persona-continuity）与评测集
+# 导出 BDES System Prompt、Markdown 情景记忆（可直接同步给 dsh-persona-continuity）与评测集
 python -m bde_persona_forge export --persona my-persona
 ```
 

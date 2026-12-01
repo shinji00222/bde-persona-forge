@@ -389,13 +389,13 @@
           <div class="step-row">
             <div class="step-info">
               <div class="step-title">4. LLM 三路抽取 (extract · DeepSeek)</div>
-              <div class="step-desc">抽取情景记忆（原文子串硬校验）、BDE 初稿与 train/holdout 评测集。建议先限制数量小批量试跑。</div>
+              <div class="step-desc">抽取情景记忆（原文子串硬校验）、BDES 初稿与 train/holdout 评测集。建议先限制数量小批量试跑。</div>
             </div>
             <div class="step-actions">
               <select id="extractStage">
                 <option value="all">全部 (all)</option>
                 <option value="memories">仅情景记忆</option>
-                <option value="bde">仅 BDE 初稿</option>
+                <option value="bde">仅 BDES 初稿</option>
                 <option value="eval">仅评测集</option>
               </select>
               <input id="extractMaxDocs" type="number" min="1" value="2" style="width:86px" title="每池最多文档数" placeholder="max_docs" />
@@ -452,7 +452,7 @@
       <section id="view-assets" class="view">
         <div class="panel">
           <h3>
-            <span>第 1 层 · 常驻核心认知 Prompt (BDE)</span>
+            <span>第 1 层 · 常驻核心认知 Prompt (BDES)</span>
             <button id="btnCopyBde">复制 Prompt</button>
           </h3>
           <pre id="bdePromptBox" class="prompt-box">尚未生成，请先运行 extract 与 export。</pre>
@@ -759,7 +759,7 @@
 
     $("btnCopyBde").addEventListener("click", async () => {
       await navigator.clipboard.writeText($("bdePromptBox").textContent);
-      toast("已复制 BDE System Prompt");
+      toast("已复制 BDES System Prompt");
     });
 
     $("btnSaveYaml").addEventListener("click", async () => {
