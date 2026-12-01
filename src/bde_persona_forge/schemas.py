@@ -88,7 +88,7 @@ class EpisodicMemoryCard(BaseModel):
 
 
 class BDECore(BaseModel):
-    """Layer 1: Resident core cognition prompt following the BDE three-part structure."""
+    """Layer 1: Resident core cognition prompt following the BDES four-part structure."""
 
     persona_id: str
     background: list[str] = Field(default_factory=list, description="Core biography and foundational beliefs.")
@@ -98,11 +98,19 @@ class BDECore(BaseModel):
     )
     decision_procedure: list[str] = Field(
         default_factory=list,
-        description="How the persona approaches new problems, controversies, and uncertainty.",
+        description="Ordered, actionable decision steps for how the persona dissects problems, controversies, and uncertainty.",
     )
     evaluation_criteria: list[str] = Field(
         default_factory=list,
-        description="Core trade-off rubrics and non-negotiable red lines.",
+        description="Macro rubrics and micro engineering/operational veto red lines.",
+    )
+    style_rules: list[str] = Field(
+        default_factory=list,
+        description="Concise S-layer pacing, formatting, and anti-AI-boilerplate rules.",
+    )
+    speech_habits: list[str] = Field(
+        default_factory=list,
+        description="Authentic verbal quirks, opening patterns, and reasoning phrasing habits.",
     )
 
 

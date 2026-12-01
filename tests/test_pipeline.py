@@ -134,12 +134,14 @@ class _MockLLM:
                     },
                 ]
             }
-        if "BDE three-part structure" in system_prompt:
+        if "BDES four-part structure" in system_prompt:
             return {
                 "background": ["Engineer focused on physics-based manufacturing."],
                 "knowledge_boundaries": ["Does not follow luxury fashion trends."],
                 "decision_procedure": ["Start from first principles and physical limits."],
                 "evaluation_criteria": ["Reject bureaucratic process over physical reality."],
+                "style_rules": ["Use plain conversational prose without Markdown bold headings."],
+                "speech_habits": ["Lead directly with physical or economic constraints."],
             }
         if "boundary-negative" in system_prompt:
             return {
@@ -188,6 +190,8 @@ def test_extract_and_export_with_mock_llm(tmp_path: Path):
     assert report["memories"]["accepted_cards"] == 1
     assert report["memories"]["rejected_hallucinated_evidence"] == 1
     assert report["bde"]["knowledge_boundaries"] == 1
+    assert report["bde"]["style_rules"] >= 1
+    assert report["bde"]["speech_habits"] >= 1
     assert report["eval"]["train_items"] == 2
     assert report["eval"]["holdout_items"] == 2
 
@@ -267,11 +271,18 @@ def test_native_language_bde_and_memory_headings():
     en_bde = render_bde_system_prompt(bde, "Elon Musk", "en")
     assert "Native language: English" in en_bde
     assert "## D · Decision Procedure" in en_bde
+    assert "## S · Style, Cadence & Voice Anchors" in en_bde
     assert "常驻核心认知层" not in en_bde
 
     zh_bde = render_bde_system_prompt(bde, "测试人物", "zh")
     assert "母语：中文" in zh_bde
     assert "## D · 决策与思考起手式" in zh_bde
+    assert "## S · 语气、语癖与原声锚点" in zh_bde
+
+    # Backwards-compatible load of legacy BDECore JSON without style_rules / speech_habits
+    legacy_bde = BDECore.model_validate_json('{"persona_id": "legacy", "background": ["B"], "decision_procedure": ["D"]}')
+    assert legacy_bde.style_rules == []
+    assert legacy_bde.speech_habits == []
 
     card = EpisodicMemoryCard(
         id="c1",

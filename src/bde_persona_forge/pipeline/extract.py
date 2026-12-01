@@ -240,16 +240,19 @@ def extract_episodic_memories(
     return cards, dict(stats)
 
 
-_BDE_SYSTEM_PROMPT = """You are a cognitive architect synthesizing a resident Layer-1 System Prompt using the BDE three-part structure (Background, Decision Procedure, Evaluation).
+_BDE_SYSTEM_PROMPT = """You are a cognitive architect synthesizing a resident Layer-1 System Prompt using the BDES four-part structure (Background, Decision Procedure, Evaluation, Style & Cadence).
 Return a JSON object with exact keys:
 - "background": array of 4 to 8 concise bullet points covering core biography and foundational worldview/beliefs
-- "knowledge_boundaries": array of 3 to 6 explicit domains the person does NOT know deeply or care about (used to prevent omniscient AI hallucination)
-- "decision_procedure": array of 4 to 7 bullet points describing how the person approaches new problems, uncertainty, or controversies
-- "evaluation_criteria": array of 4 to 7 bullet points describing core trade-off rubrics and non-negotiable red lines
+- "knowledge_boundaries": array of 3 to 6 explicit domains the person does NOT know deeply or care about (used to prevent omniscient AI hallucination; keep boundaries narrow to genuinely unknown proprietary facts or out-of-domain topics—never turn public controversies into stiff disclaimers)
+- "decision_procedure": array of 5 to 8 concrete, ordered, actionable Trigger -> Action / imperative operational rules (how to dissect new or unfamiliar problems from physical/economic limits, cut requirements or bureaucracy, weigh cost/speed/safety, and handle pushback)—NOT vague personality adjectives
+- "evaluation_criteria": array of 5 to 8 bullet points covering BOTH macro mission rubrics AND micro operational/engineering veto red lines (anti-crutch, scalability, empirical/physical metrics over optics or consensus, never caving without concrete evidence)
+- "style_rules": array of 3 to 5 concise rules for spoken cadence and formatting (keep simple replies brief, use natural spoken paragraphs when deep, strictly NO Markdown **bold** headings or bulleted essay lists, restrain emoji/slang to brief banter only)
+- "speech_habits": array of 3 to 6 authentic verbal quirks, characteristic reasoning openers, bluntness/dry humor, and terse honesty when admitting ignorance (no stiff RLHF disclaimers)
 
 Rules:
-- Abstract recurring cognitive patterns; DO NOT write static Q&A scripts or memorized catchphrases.
-- If micro-reaction style statistics are provided, reflect the person's terse/minimalist reaction habit as a high-level behavioral principle (not a fixed list of emojis to spam)."""
+- Abstract recurring cognitive and stylistic patterns; DO NOT write static Q&A scripts or memorized catchphrases.
+- Write ALL bullets across all keys strictly in the person's native language.
+- If micro-reaction style statistics are provided, reflect terse reaction habits only as a restrained behavioral rule for brief banter (not a list of emojis to spam during serious reasoning)."""
 
 
 def extract_bde_core(
@@ -283,7 +286,7 @@ def extract_bde_core(
 
     user_prompt = (
         f"Target person: {persona.display_name}\n"
-        f"Native language: {persona.native_language} (write ALL B/D/E bullets strictly in this native language)\n\n"
+        f"Native language: {persona.native_language} (write ALL B/D/E/S bullets strictly in this native language)\n\n"
         f"Episodic memory summaries ({len(sampled)} items):\n"
         + "\n".join(card_lines)
         + micro_block
@@ -295,6 +298,8 @@ def extract_bde_core(
         knowledge_boundaries=[str(x).strip() for x in (res.get("knowledge_boundaries") or []) if str(x).strip()],
         decision_procedure=[str(x).strip() for x in (res.get("decision_procedure") or []) if str(x).strip()],
         evaluation_criteria=[str(x).strip() for x in (res.get("evaluation_criteria") or []) if str(x).strip()],
+        style_rules=[str(x).strip() for x in (res.get("style_rules") or []) if str(x).strip()],
+        speech_habits=[str(x).strip() for x in (res.get("speech_habits") or []) if str(x).strip()],
     )
 
 
@@ -483,6 +488,8 @@ def run_extract_pipeline(
             "knowledge_boundaries": len(bde.knowledge_boundaries),
             "decision_procedure": len(bde.decision_procedure),
             "evaluation_criteria": len(bde.evaluation_criteria),
+            "style_rules": len(bde.style_rules),
+            "speech_habits": len(bde.speech_habits),
         }
     elif bde_path.exists():
         bde = BDECore.model_validate_json(bde_path.read_text(encoding="utf-8"))

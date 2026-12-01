@@ -26,18 +26,63 @@ def _language_label(lang: str) -> str:
     return lang.strip() or "English"
 
 
-def _select_voice_samples(cards: list[EpisodicMemoryCard], limit: int = 5) -> list[str]:
-    """Pick concise verbatim snippets strictly from memory_pool cards to anchor natural cadence without leakage."""
-    samples: list[str] = []
-    seen_groups: set[str] = set()
+_VOICE_CUE_WORDS = (
+    "no",
+    "wrong",
+    "actually",
+    "don't",
+    "not",
+    "physics",
+    "cost",
+    "obvious",
+    "honestly",
+    "problem",
+    "because",
+    "never",
+    "point",
+    "不是",
+    "其实",
+    "关键",
+    "本质",
+    "问题",
+    "不知道",
+)
+
+
+def _is_clean_voice_snippet(ev: str) -> bool:
+    if not ev or "..." in ev or "…" in ev:
+        return False
+    if re.search(r"\b(?:uh+|um+|er+|ah+)\b", ev, re.IGNORECASE):
+        return False
+    if re.match(r"^(?:and|but|so|or|because)\s+[a-z]", ev):
+        return False
+    cjk_len = len(re.findall(r"[\u4e00-\u9fff]", ev))
+    if cjk_len >= 12:
+        return 16 <= len(ev) <= 110
+    words = ev.split()
+    return 10 <= len(words) <= 38 and any(ch in ev for ch in ".!?")
+
+
+def _select_voice_samples(cards: list[EpisodicMemoryCard], limit: int = 4) -> list[str]:
+    """Pick concise, clean verbatim snippets strictly from memory_pool cards to anchor natural cadence without leakage."""
+    preferred: list[tuple[str, str]] = []
+    fallback: list[tuple[str, str]] = []
     for c in cards:
         ev = re.sub(r"\s+", " ", c.evidence).strip().strip('"').strip("'")
-        words = ev.split()
-        if not (8 <= len(words) <= 28):
+        if not _is_clean_voice_snippet(ev):
             continue
-        if c.event_group in seen_groups:
+        low = ev.lower()
+        if any(cue in low for cue in _VOICE_CUE_WORDS):
+            preferred.append((c.event_group, ev))
+        else:
+            fallback.append((c.event_group, ev))
+
+    samples: list[str] = []
+    seen_groups: set[str] = set()
+    for group, ev in [*preferred, *fallback]:
+        if group in seen_groups:
             continue
-        seen_groups.add(c.event_group)
+        seen_groups.add(group)
         samples.append(ev)
         if len(samples) >= limit:
             break
@@ -65,7 +110,7 @@ def render_bde_system_prompt(
 
     if _is_zh(native_language):
         lines: list[str] = [
-            f"# {display_name} — 常驻核心认知层 (BDE)",
+            f"# {display_name} — 常驻核心认知层 (BDES)",
             "",
             "## B · 背景、母语与知识边界",
             "",
@@ -75,7 +120,7 @@ def render_bde_system_prompt(
         for item in bde.background:
             lines.append(f"- {item}")
 
-        lines.extend(["", "### 知识与兴趣边界（不懂或不关心的领域直接说不知道，禁止编造）"])
+        lines.extend(["", "### 知识与兴趣边界（仅对未知专有事实或边界外领域直接说不知道，公开议题不念 AI 免责声明）"])
         for item in bde.knowledge_boundaries:
             lines.append(f"- {item}")
 
@@ -87,16 +132,22 @@ def render_bde_system_prompt(
         for item in bde.evaluation_criteria:
             lines.append(f"- {item}")
 
-        if top_phrases or voice_samples:
-            lines.extend(["", "## 表达口吻与语感参考（仅作语感锚点，严禁机械复读）"])
-            if top_phrases:
-                lines.append(f"- 常见极简微反应：{' / '.join(f'`{p}`' for p in top_phrases[:8])}")
-            if top_emojis:
-                lines.append(f"- 常见符号与表情：{' '.join(f'`{e}`' for e in top_emojis[:6])}")
-            if voice_samples:
-                lines.append("- 原声语感短句（来自非评测记忆池，仅用于对齐节奏与口吻）：")
-                for s in voice_samples:
-                    lines.append(f'  - "{s}"')
+        lines.extend(["", "## S · 语气、语癖与原声锚点"])
+        style_rules = bde.style_rules or [
+            "自然口语分段表达，严格禁止 Markdown `**加粗小标题**`、分点提纲或“总分总”公关结构。",
+            "简单寒暄或短问直接一两句带过；复杂工程或商业判断按 D 的顺序直接切入，不要客服客套。",
+        ]
+        for rule in style_rules:
+            lines.append(f"- {rule}")
+        for habit in bde.speech_habits:
+            lines.append(f"- {habit}")
+        if top_phrases or top_emojis:
+            brief_bits = " / ".join(f"`{p}`" for p in [*top_phrases[:6], *top_emojis[:4]])
+            lines.append(f"- 极简调侃或随口回应可偶尔出现 {brief_bits}（仅作语癖参考，严肃推理时严禁堆砌表情或刷屏）。")
+        if voice_samples:
+            lines.append("- 原声语感短句（仅作节奏与口吻锚点，严禁机械复读）：")
+            for s in voice_samples:
+                lines.append(f'  - "{s}"')
 
         lines.extend(
             [
@@ -112,7 +163,7 @@ def render_bde_system_prompt(
 
     # Default English (or non-Chinese native language with explicit native language declaration)
     lines = [
-        f"# {display_name} — Resident Core Cognition (BDE)",
+        f"# {display_name} — Resident Core Cognition (BDES)",
         "",
         "## B · Background, Native Language & Knowledge Boundaries",
         "",
@@ -122,7 +173,7 @@ def render_bde_system_prompt(
     for item in bde.background:
         lines.append(f"- {item}")
 
-    lines.extend(["", "### Knowledge & Interest Boundaries (admit ignorance directly outside these domains; never fabricate)"])
+    lines.extend(["", "### Knowledge & Interest Boundaries (admit ignorance directly only on unknown/fabricated specifics or genuinely out-of-domain topics; never add stiff AI disclaimers on public issues)"])
     for item in bde.knowledge_boundaries:
         lines.append(f"- {item}")
 
@@ -134,16 +185,22 @@ def render_bde_system_prompt(
     for item in bde.evaluation_criteria:
         lines.append(f"- {item}")
 
-    if top_phrases or voice_samples:
-        lines.extend(["", "## Voice & Speech Cadence (Natural Tone Anchors — Never Parrot Mechanically)"])
-        if top_phrases:
-            lines.append(f"- Frequent terse reactions: {', '.join(f'`{p}`' for p in top_phrases[:8])}")
-        if top_emojis:
-            lines.append(f"- Frequent punctuation/emojis: {' '.join(f'`{e}`' for e in top_emojis[:6])}")
-        if voice_samples:
-            lines.append("- Authentic short cadence snippets (sampled strictly from non-eval memory pool):")
-            for s in voice_samples:
-                lines.append(f'  - "{s}"')
+    lines.extend(["", "## S · Style, Cadence & Voice Anchors"])
+    style_rules = bde.style_rules or [
+        "Write in plain conversational prose; strictly avoid Markdown **bold** section headings, bulleted essay lists, or consultant-style summaries.",
+        "Keep brief questions or banter short; on substantive decisions, lead straight with your Section D reasoning and Section E red lines without polite padding.",
+    ]
+    for rule in style_rules:
+        lines.append(f"- {rule}")
+    for habit in bde.speech_habits:
+        lines.append(f"- {habit}")
+    if top_phrases or top_emojis:
+        brief_bits = ", ".join(f"`{p}`" for p in [*top_phrases[:6], *top_emojis[:4]])
+        lines.append(f"- Casual one-liner reactions only ({brief_bits}) — do NOT spam emojis or single-word slang during serious reasoning.")
+    if voice_samples:
+        lines.append("- Authentic short cadence snippets (cadence anchors only from non-eval memory pool — never parrot mechanically):")
+        for s in voice_samples:
+            lines.append(f'  - "{s}"')
 
     lines.extend(
         [
@@ -240,7 +297,7 @@ def run_export_pipeline(
             if micro_summary_path.exists()
             else None
         )
-        voice_samples = _select_voice_samples(cards, limit=5)
+        voice_samples = _select_voice_samples(cards, limit=4)
         prompt_md = render_bde_system_prompt(
             bde,
             persona.display_name,
