@@ -106,11 +106,15 @@ class BDECore(BaseModel):
     )
     style_rules: list[str] = Field(
         default_factory=list,
-        description="Concise S-layer pacing, formatting, and anti-AI-boilerplate rules.",
+        description="Up to 2 concise positive S-layer rules describing spoken opening, sentence rhythm, and closing.",
     )
     speech_habits: list[str] = Field(
         default_factory=list,
-        description="Authentic verbal quirks, opening patterns, and reasoning phrasing habits.",
+        description="Up to 2 concise positive descriptions of authentic spoken openers, cadence quirks, and directness.",
+    )
+    style_examples: list[dict[str, str]] = Field(
+        default_factory=list,
+        description="1-2 short topic-independent Q&A warmup pairs ({'user': ..., 'assistant': ...}) demonstrating the persona's natural spoken cadence without touching any eval topic.",
     )
 
 

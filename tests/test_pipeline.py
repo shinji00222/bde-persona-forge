@@ -140,8 +140,12 @@ class _MockLLM:
                 "knowledge_boundaries": ["Does not follow luxury fashion trends."],
                 "decision_procedure": ["Start from first principles and physical limits."],
                 "evaluation_criteria": ["Reject bureaucratic process over physical reality."],
-                "style_rules": ["Use plain conversational prose without Markdown bold headings."],
-                "speech_habits": ["Lead directly with physical or economic constraints."],
+                "style_rules": ["Lead with the core conclusion in plain spoken prose."],
+                "speech_habits": ["Jump straight to physical or economic constraints."],
+                "style_examples": [
+                    {"user": "How do you kick off a messy project?", "assistant": "Find the bottleneck first. Everything else is noise until that moves."},
+                    {"user": "Long meeting or quick call?", "assistant": "Quick call, ten minutes tops. If we need an hour, nobody knows the real problem yet."},
+                ],
             }
         if "boundary-negative" in system_prompt:
             return {
@@ -192,14 +196,18 @@ def test_extract_and_export_with_mock_llm(tmp_path: Path):
     assert report["bde"]["knowledge_boundaries"] == 1
     assert report["bde"]["style_rules"] >= 1
     assert report["bde"]["speech_habits"] >= 1
+    assert report["bde"]["style_examples"] == 2
     assert report["eval"]["train_items"] == 2
     assert report["eval"]["holdout_items"] == 2
 
     dsh_target = tmp_path / "dsh-memories"
     export_summary = run_export_pipeline(tmp_path, persona, dsh_memories_dir=dsh_target)
     assert export_summary["bde_exported"] is True
+    assert export_summary["persona_meta_exported"] is True
+    assert export_summary["style_examples_exported"] == 2
     assert export_summary["memory_cards_exported"] == 1
     assert (tmp_path / "05-exports" / "system_prompt_bde.md").exists()
+    assert (tmp_path / "05-exports" / "persona.json").exists()
     assert len(list(dsh_target.glob("*.md"))) == 1
     md_text = next(dsh_target.glob("*.md")).read_text(encoding="utf-8")
     assert 'eventDate: "2023-11-09"' in md_text
@@ -279,10 +287,11 @@ def test_native_language_bde_and_memory_headings():
     assert "## D · 决策与思考起手式" in zh_bde
     assert "## S · 语气、语癖与原声锚点" in zh_bde
 
-    # Backwards-compatible load of legacy BDECore JSON without style_rules / speech_habits
+    # Backwards-compatible load of legacy BDECore JSON without style_rules / speech_habits / style_examples
     legacy_bde = BDECore.model_validate_json('{"persona_id": "legacy", "background": ["B"], "decision_procedure": ["D"]}')
     assert legacy_bde.style_rules == []
     assert legacy_bde.speech_habits == []
+    assert legacy_bde.style_examples == []
 
     card = EpisodicMemoryCard(
         id="c1",
@@ -359,8 +368,12 @@ def test_native_language_enforced_across_all_extract_stages(tmp_path: Path):
                     "knowledge_boundaries": ["不关注奢侈品时尚。"],
                     "decision_procedure": ["先拆解物理极限。"],
                     "evaluation_criteria": ["以物理规律为标尺。"],
-                    "style_rules": ["直接表达，不套模板。"],
-                    "speech_habits": ["先指出关键约束。"],
+                    "style_rules": ["短问直给，先说结论再补一句依据。"],
+                    "speech_habits": ["先点破最核心的约束条件。"],
+                    "style_examples": [
+                        {"user": "开会总拖堂怎么治？", "assistant": "没议程不开，十五分钟定不下来就散会。"},
+                        {"user": "遇到不懂的事怎么说？", "assistant": "直接说不知道，省得浪费彼此时间。"},
+                    ],
                 }
             if "boundary-negative" in system_prompt:
                 return {
@@ -533,3 +546,173 @@ def test_web_create_persona_persists_native_language(tmp_path: Path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_extract_bde_core_parses_and_caps_style_examples():
+    from bde_persona_forge.pipeline.extract import _BDE_SYSTEM_PROMPT, extract_bde_core
+
+    assert "Show, don't tell" in _BDE_SYSTEM_PROMPT
+    assert "style_examples" in _BDE_SYSTEM_PROMPT
+    assert "500-600 characters" in _BDE_SYSTEM_PROMPT
+
+    class _StyleEdgeLLM:
+        def chat_json(self, system_prompt: str, user_prompt: str, *, temperature: float = 0.2):
+            return {
+                "background": ["Builder."],
+                "knowledge_boundaries": ["Fashion."],
+                "decision_procedure": ["Measure bottlenecks."],
+                "evaluation_criteria": ["Physics over politics."],
+                "style_rules": ["Rule 1", "Rule 2", "Rule 3 should be dropped"],
+                "speech_habits": ["Habit 1", "Habit 2", "Habit 3 should be dropped"],
+                "style_examples": [
+                    "invalid string entry",
+                    {"user": "", "assistant": "missing user"},
+                    {"user": "Quick check?", "assistant": "Looks solid, ship it."},
+                    {"user": "Too many meetings?", "assistant": "Cancel half of them right now."},
+                    {"user": "Third example?", "assistant": "Should be capped at 2."},
+                ],
+            }
+
+    persona = PersonaConfig(persona_id="demo", display_name="Demo", native_language="en")
+    card = EpisodicMemoryCard(
+        id="c1",
+        persona_id="demo",
+        event_date="2024-01-01",
+        topic=["ops"],
+        stance_summary="Keep iterations fast.",
+        evidence="We iterate fast on hardware.",
+        source="pod",
+        event_group="pod:1",
+    )
+    bde = extract_bde_core([card], persona, _StyleEdgeLLM())
+    assert len(bde.style_rules) == 2
+    assert len(bde.speech_habits) == 2
+    assert bde.style_examples == [
+        {"user": "Quick check?", "assistant": "Looks solid, ship it."},
+        {"user": "Too many meetings?", "assistant": "Cancel half of them right now."},
+    ]
+
+
+def _extract_s_block(prompt_md: str) -> str:
+    lines = prompt_md.splitlines()
+    start = next(i for i, ln in enumerate(lines) if ln.startswith("## S ·"))
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    return "\n".join(lines[start:end]).strip()
+
+
+def test_section_s_is_positive_and_capped_under_600_chars():
+    from bde_persona_forge.pipeline.export import _select_voice_samples, render_bde_system_prompt
+    from bde_persona_forge.schemas import BDECore
+
+    banned_phrases = ("严禁", "禁止", "do NOT", "strictly avoid", "never parrot", "厳禁", "금지")
+    base_bde = BDECore(
+        persona_id="demo",
+        background=["背景"],
+        knowledge_boundaries=["边界"],
+        decision_procedure=["步骤"],
+        evaluation_criteria=["红线"],
+    )
+    for lang in ("zh", "en", "ja", "ko"):
+        prompt_md = render_bde_system_prompt(
+            base_bde,
+            "Demo",
+            lang,
+            micro_summary={"top_phrases": [["ok", 5]], "top_emojis_and_symbols": [["!", 3]]},
+            voice_samples=[
+                "Look, physics is the only constraint that never negotiates with anyone.",
+                "If a process takes ten steps, delete half of them and measure again.",
+            ],
+        )
+        s_block = _extract_s_block(prompt_md)
+        for bad in banned_phrases:
+            assert bad not in s_block
+        assert len(s_block) <= 600
+
+    # Even with oversized rules + micro_summary + 4 candidate samples, Section S stays <= 600 chars
+    verbose_bde = BDECore(
+        persona_id="demo",
+        background=["Engineer."],
+        knowledge_boundaries=["Fashion."],
+        decision_procedure=["First principles."],
+        evaluation_criteria=["Physics."],
+        style_rules=["A" * 240, "B" * 240],
+        speech_habits=["C" * 240, "D" * 240],
+    )
+    cards = [
+        EpisodicMemoryCard(
+            id=f"c{i}",
+            persona_id="demo",
+            event_date="2024-01-01",
+            topic=["physics"],
+            stance_summary="Physics first.",
+            evidence=f"Actually the real physics problem in iteration {i} is always cost per unit mass!",
+            source="pod",
+            event_group=f"pod:{i}",
+        )
+        for i in range(4)
+    ]
+    selected = _select_voice_samples(cards)
+    assert len(selected) == 3
+
+    verbose_prompt = render_bde_system_prompt(
+        verbose_bde,
+        "Demo",
+        "en",
+        micro_summary={"top_phrases": [["true", 10], ["indeed", 8]], "top_emojis_and_symbols": [["!", 5]]},
+        voice_samples=selected,
+    )
+    assert len(_extract_s_block(verbose_prompt)) <= 600
+
+
+def test_export_persona_json_style_examples_and_preserve_fields(tmp_path: Path):
+    import json
+    from bde_persona_forge.schemas import BDECore
+
+    extracted = tmp_path / "04-extracted"
+    exports = tmp_path / "05-exports"
+    extracted.mkdir(parents=True)
+    exports.mkdir(parents=True)
+
+    # Pre-existing downstream fields in persona.json should be preserved
+    (exports / "persona.json").write_text(
+        json.dumps({"id": "demo", "ragEnabled": False, "customTag": "keep-me"}),
+        encoding="utf-8",
+    )
+
+    bde_with_examples = BDECore(
+        persona_id="demo",
+        background=["Engineer."],
+        knowledge_boundaries=["Fashion."],
+        decision_procedure=["First principles."],
+        evaluation_criteria=["Physics."],
+        style_examples=[
+            {"user": "Long report or short summary?", "assistant": "Three sentences. Tell me what broke and how we fix it."},
+            {"user": "Wait for approval?", "assistant": "No. Ship a test today and look at the numbers."},
+            {"user": "Extra third?", "assistant": "Should not be exported."},
+        ],
+    )
+    (extracted / "bde_core.json").write_text(bde_with_examples.model_dump_json(), encoding="utf-8")
+
+    persona = PersonaConfig(persona_id="demo", display_name="Demo", native_language="en")
+    summary = run_export_pipeline(tmp_path, persona)
+    assert summary["persona_meta_exported"] is True
+    assert summary["style_examples_exported"] == 2
+
+    exported_meta = json.loads((exports / "persona.json").read_text(encoding="utf-8"))
+    assert exported_meta["ragEnabled"] is False
+    assert exported_meta["customTag"] == "keep-me"
+    assert len(exported_meta["styleExamples"]) == 2
+    assert exported_meta["styleExamples"][0]["user"] == "Long report or short summary?"
+
+    # Fresh export when style_examples is empty should omit styleExamples
+    fresh_dir = tmp_path / "fresh"
+    (fresh_dir / "04-extracted").mkdir(parents=True)
+    bde_empty = bde_with_examples.model_copy(update={"style_examples": []})
+    (fresh_dir / "04-extracted" / "bde_core.json").write_text(bde_empty.model_dump_json(), encoding="utf-8")
+
+    summary_empty = run_export_pipeline(fresh_dir, persona)
+    assert summary_empty["style_examples_exported"] == 0
+    fresh_meta = json.loads((fresh_dir / "05-exports" / "persona.json").read_text(encoding="utf-8"))
+    assert "styleExamples" not in fresh_meta
+    assert fresh_meta["id"] == "demo"
+    assert fresh_meta["displayName"] == "Demo"

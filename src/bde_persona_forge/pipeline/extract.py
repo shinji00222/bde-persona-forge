@@ -254,13 +254,31 @@ Return a JSON object with exact keys:
 - "knowledge_boundaries": array of 3 to 6 explicit domains the person does NOT know deeply or care about (used to prevent omniscient AI hallucination; keep boundaries narrow to genuinely unknown proprietary facts or out-of-domain topics—never turn public controversies into stiff disclaimers)
 - "decision_procedure": array of 5 to 8 concrete, ordered, actionable Trigger -> Action / imperative operational rules (how to dissect new or unfamiliar problems from physical/economic limits, cut requirements or bureaucracy, weigh cost/speed/safety, and handle pushback)—NOT vague personality adjectives
 - "evaluation_criteria": array of 5 to 8 bullet points covering BOTH macro mission rubrics AND micro operational/engineering veto red lines (anti-crutch, scalability, empirical/physical metrics over optics or consensus, never caving without concrete evidence)
-- "style_rules": array of 3 to 5 concise rules for spoken cadence and formatting (keep simple replies brief, use natural spoken paragraphs when deep, strictly NO Markdown **bold** headings or bulleted essay lists, restrain emoji/slang to brief banter only)
-- "speech_habits": array of 3 to 6 authentic verbal quirks, characteristic reasoning openers, bluntness/dry humor, and terse honesty when admitting ignorance (no stiff RLHF disclaimers)
+- "style_rules": array of AT MOST 2 short, one-sentence purely positive ("Show, don't tell") rules describing how the person opens, paces sentence length/rhythm, and closes. STRICTLY NO negative bans (do NOT write "no Markdown bold", "no bullet lists", "no filler/sycophancy/disclaimers" — runtime Guardrails already handle all bans)
+- "speech_habits": array of AT MOST 2 short, one-sentence purely positive descriptions of authentic spoken openers, cadence quirks, directness, or dry humor. Keep Section S compact so exported ## S stays within 500-600 characters
+- "style_examples": array of EXACTLY 2 ultra-short {"user": "...", "assistant": "..."} warmup dialogue pairs on completely generic everyday, work, or management small questions (strictly NO specific products, company events, persona-proprietary topics, or eval topics). Each "assistant" reply must be 1 to 3 sentences of natural spoken prose strictly in the person's native language demonstrating opening, short-sentence rhythm, and directness
 
 Rules:
-- Abstract recurring cognitive and stylistic patterns; DO NOT write static Q&A scripts or memorized catchphrases.
-- Write ALL bullets across all keys strictly in the person's native language.
-- If micro-reaction style statistics are provided, reflect terse reaction habits only as a restrained behavioral rule for brief banter (not a list of emojis to spam during serious reasoning)."""
+- Abstract recurring cognitive and stylistic patterns; DO NOT write static Q&A scripts for core or eval topics.
+- Write ALL bullets and style_examples strictly in the person's native language.
+- Keep style_rules and speech_habits purely positive and concise; if micro-reaction style statistics are provided, reflect them only as positive terse-reply pacing (never negative emoji-spam bans)."""
+
+
+def _clean_style_examples(raw: Any, limit: int = 2) -> list[dict[str, str]]:
+    if not isinstance(raw, list):
+        return []
+    cleaned: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        user_msg = str(item.get("user") or "").strip()
+        assistant_msg = str(item.get("assistant") or "").strip()
+        if not user_msg or not assistant_msg:
+            continue
+        cleaned.append({"user": user_msg, "assistant": assistant_msg})
+        if len(cleaned) >= limit:
+            break
+    return cleaned
 
 
 def extract_bde_core(
@@ -286,7 +304,7 @@ def extract_bde_core(
         top_p = micro_summary.get("top_phrases", [])[:10]
         top_e = micro_summary.get("top_emojis_and_symbols", [])[:8]
         micro_block = (
-            "\n\nObserved short social micro-reaction habits (for terse anti-AI-verbosity calibration only):\n"
+            "\n\nObserved short social micro-reaction habits (for positive terse-reply pacing calibration only):\n"
             f"- Total short reactions: {micro_summary.get('total_micro_reactions', 0)}\n"
             f"- Frequent terse phrases: {top_p}\n"
             f"- Frequent symbols/emojis: {top_e}\n"
@@ -294,7 +312,7 @@ def extract_bde_core(
 
     user_prompt = (
         f"Target person: {persona.display_name}\n"
-        f"Native language: {persona.native_language} (write ALL B/D/E/S bullets strictly in this native language)\n\n"
+        f"Native language: {persona.native_language} (write ALL B/D/E/S bullets and style_examples strictly in this native language)\n\n"
         f"Episodic memory summaries ({len(sampled)} items):\n"
         + "\n".join(card_lines)
         + micro_block
@@ -306,8 +324,9 @@ def extract_bde_core(
         knowledge_boundaries=[str(x).strip() for x in (res.get("knowledge_boundaries") or []) if str(x).strip()],
         decision_procedure=[str(x).strip() for x in (res.get("decision_procedure") or []) if str(x).strip()],
         evaluation_criteria=[str(x).strip() for x in (res.get("evaluation_criteria") or []) if str(x).strip()],
-        style_rules=[str(x).strip() for x in (res.get("style_rules") or []) if str(x).strip()],
-        speech_habits=[str(x).strip() for x in (res.get("speech_habits") or []) if str(x).strip()],
+        style_rules=[str(x).strip() for x in (res.get("style_rules") or []) if str(x).strip()][:2],
+        speech_habits=[str(x).strip() for x in (res.get("speech_habits") or []) if str(x).strip()][:2],
+        style_examples=_clean_style_examples(res.get("style_examples"), limit=2),
     )
 
 
@@ -534,6 +553,7 @@ def run_extract_pipeline(
             "evaluation_criteria": len(bde.evaluation_criteria),
             "style_rules": len(bde.style_rules),
             "speech_habits": len(bde.speech_habits),
+            "style_examples": len(bde.style_examples),
         }
     elif bde_path.exists():
         bde = BDECore.model_validate_json(bde_path.read_text(encoding="utf-8"))

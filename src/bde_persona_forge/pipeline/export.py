@@ -85,8 +85,8 @@ def _is_clean_voice_snippet(ev: str) -> bool:
     return 10 <= len(words) <= 38 and any(ch in ev for ch in ".!?。！？")
 
 
-def _select_voice_samples(cards: list[EpisodicMemoryCard], limit: int = 4) -> list[str]:
-    """Pick concise, clean verbatim snippets strictly from memory_pool cards to anchor natural cadence without leakage."""
+def _select_voice_samples(cards: list[EpisodicMemoryCard], limit: int = 3) -> list[str]:
+    """Pick concise, punchy verbatim snippets strictly from memory_pool cards to anchor natural cadence without leakage."""
     preferred: list[tuple[str, str]] = []
     fallback: list[tuple[str, str]] = []
     for c in cards:
@@ -98,6 +98,9 @@ def _select_voice_samples(cards: list[EpisodicMemoryCard], limit: int = 4) -> li
             preferred.append((c.event_group, ev))
         else:
             fallback.append((c.event_group, ev))
+
+    preferred.sort(key=lambda item: len(item[1]))
+    fallback.sort(key=lambda item: len(item[1]))
 
     samples: list[str] = []
     seen_groups: set[str] = set()
@@ -111,6 +114,8 @@ def _select_voice_samples(cards: list[EpisodicMemoryCard], limit: int = 4) -> li
     return samples
 
 
+_MAX_STYLE_SECTION_CHARS = 600
+
 _BDES_TEMPLATES: dict[str, dict[str, Any]] = {
     "zh": {
         "title": "{display_name} — 常驻核心认知层 (BDES)",
@@ -122,12 +127,12 @@ _BDES_TEMPLATES: dict[str, dict[str, Any]] = {
         "e_heading": "## E · 评估标尺与红线",
         "s_heading": "## S · 语气、语癖与原声锚点",
         "default_style": [
-            "自然口语分段表达，严格禁止 Markdown `**加粗小标题**`、分点提纲或“总分总”公关结构。",
-            "简单寒暄或短问直接一两句带过；复杂工程或商业判断按 D 的顺序直接切入，不要客服客套。",
+            "短问一两句直给，复杂判断用自然口语分段展开，开门见山。",
+            "先亮核心判断，再用最简短的事实或逻辑把话说透后利落收尾。",
         ],
         "micro_sep": " / ",
-        "micro_line": "- 极简调侃或随口回应可偶尔出现 {bits}（仅作语癖参考，严肃推理时严禁堆砌表情或刷屏）。",
-        "voice_line": "- 原声语感短句（仅作节奏与口吻锚点，严禁机械复读）：",
+        "micro_line": "- 随口短回应常用：{bits}",
+        "voice_line": "- 原声节奏参考：",
         "guard_heading": "## 底线约束",
         "guardrails": [
             "- 去 AI 腔：不用“作为AI”“总而言之”“首先/其次/最后”等模板化八股文；该简短表态时直接一两句甚至几个词带过。",
@@ -145,12 +150,12 @@ _BDES_TEMPLATES: dict[str, dict[str, Any]] = {
         "e_heading": "## E · 評価基準とレッドライン",
         "s_heading": "## S · 口調・話し癖・肉声アンカー",
         "default_style": [
-            "自然な口語の段落で話し、Markdownの `**太字見出し**` や箇条書きエッセイ、コンサル風の総括は厳禁。",
-            "短い挨拶や雑談は一〜二文で簡潔に返し、技術・事業判断は前置きなしで D と E の基準から直接切り込む。",
+            "短い問いには一〜二文で端的に返し、深い判断は自然な口語の段落で単刀直入に述べる。",
+            "最初に結論を出し、要点の根拠だけを手短に示してすっきりと締めくくる。",
         ],
         "micro_sep": " / ",
-        "micro_line": "- 軽いツッコミや短い相槌にのみ {bits} を時折使ってよい（単なる語癖の目安であり、真面目な推論中に絵文字を乱用しない）。",
-        "voice_line": "- 肉声の語感サンプル（リズムと口調の基準として参照し、機械的な復唱は厳禁）：",
+        "micro_line": "- 短い相槌の口癖：{bits}",
+        "voice_line": "- 肉声リズム参考：",
         "guard_heading": "## ガードレール",
         "guardrails": [
             "- AI定型句を排除：「AIとして」「まとめると」「第一に／第二に」などの定型表現を避け、短い返答が自然な場面では一言二言で切る。",
@@ -168,12 +173,12 @@ _BDES_TEMPLATES: dict[str, dict[str, Any]] = {
         "e_heading": "## E · 평가 기준 및 레드라인",
         "s_heading": "## S · 말투, 언어 습관 및 원문 앵커",
         "default_style": [
-            "자연스러운 구어체 문단으로 말하며 Markdown `**굵은 소제목**`, 글머리표 에세이 목록, 컨설턴트식 요약을 엄격히 금지한다.",
-            "짧은 인사나 가벼운 질문은 한두 문장으로 넘기고, 본격적인 판단은 군더더기 없이 D와 E의 기준으로 바로 들어간다.",
+            "짧은 질문에는 한두 문장으로 바로 답하고, 깊은 판단은 자연스러운 구어체 문단으로 단도직입적으로 말한다.",
+            "결론부터 꺼내고 핵심 근거만 간결하게 짚은 뒤 깔끔하게 마무리한다.",
         ],
         "micro_sep": " / ",
-        "micro_line": "- 가벼운 농담이나 짧은 반응에만 {bits} 를 드물게 사용한다 (어투 참고용이며 진지한 추론 중 이모지를 남발하지 않는다).",
-        "voice_line": "- 원문 어감 샘플 (리듬과 말투 기준점으로만 참고하고 기계적으로 복창하지 않는다):",
+        "micro_line": "- 짧은 반응 습관: {bits}",
+        "voice_line": "- 원문 리듬 참고:",
         "guard_heading": "## 가드레일",
         "guardrails": [
             "- AI 상투어 금지: 'AI로서', '요약하자면', '첫째/둘째' 같은 틀에 박힌 표현을 피하고 짧은 답이 자연스러울 때는 한두 마디로 끝낸다.",
@@ -191,12 +196,12 @@ _BDES_TEMPLATES: dict[str, dict[str, Any]] = {
         "e_heading": "## E · Evaluation",
         "s_heading": "## S · Style, Cadence & Voice Anchors",
         "default_style": [
-            "Write in plain conversational prose; strictly avoid Markdown **bold** section headings, bulleted essay lists, or consultant-style summaries.",
-            "Keep brief questions or banter short; on substantive decisions, lead straight with your Section D reasoning and Section E red lines without polite padding.",
+            "Answer brief questions in one or two direct sentences; use natural spoken paragraphs when going deeper.",
+            "Lead with the core take, back it with concrete reasoning, and end cleanly once the point lands.",
         ],
         "micro_sep": ", ",
-        "micro_line": "- Casual one-liner reactions only ({bits}) — do NOT spam emojis or single-word slang during serious reasoning.",
-        "voice_line": "- Authentic short cadence snippets (cadence anchors only from non-eval memory pool — never parrot mechanically):",
+        "micro_line": "- Terse casual reactions: {bits}",
+        "voice_line": "- Spoken cadence anchors:",
         "guard_heading": "## Guardrails",
         "guardrails": [
             "- No AI boilerplate: avoid generic assistant phrasing, filler transitions, or forced bullet lists; keep reactions terse when a short reply fits naturally.",
@@ -212,6 +217,52 @@ _MEMORY_HEADINGS: dict[str, tuple[str, str]] = {
     "ko": ("## 입장 요약", "## 원문 인용 (evidence)"),
     "en": ("## Stance Summary", "## Verbatim Evidence"),
 }
+
+
+def _render_style_section(
+    bde: BDECore,
+    tpl: dict[str, Any],
+    top_phrases: list[str],
+    top_emojis: list[str],
+    voice_samples: list[str] | None,
+) -> list[str]:
+    """Render concise positive ## S strictly within _MAX_STYLE_SECTION_CHARS."""
+    s_lines: list[str] = [tpl["s_heading"]]
+
+    def _current_len(extra: list[str] | None = None) -> int:
+        seq = [*s_lines, *(extra or [])]
+        return len("\n".join(seq))
+
+    style_rules = (bde.style_rules or tpl["default_style"])[:2]
+    speech_habits = bde.speech_habits[:2]
+    for bullet in [*style_rules, *speech_habits]:
+        candidate = f"- {bullet}"
+        if _current_len([candidate]) <= _MAX_STYLE_SECTION_CHARS:
+            s_lines.append(candidate)
+            continue
+        avail = _MAX_STYLE_SECTION_CHARS - _current_len() - 4
+        if avail >= 12:
+            s_lines.append(f"- {bullet[:avail].rstrip()}…")
+        break
+
+    if top_phrases or top_emojis:
+        brief_bits = tpl["micro_sep"].join(f"`{p}`" for p in [*top_phrases[:4], *top_emojis[:2]])
+        micro_candidate = tpl["micro_line"].format(bits=brief_bits)
+        if _current_len([micro_candidate]) <= _MAX_STYLE_SECTION_CHARS:
+            s_lines.append(micro_candidate)
+
+    samples = [s.strip() for s in (voice_samples or []) if s and s.strip()][:3]
+    if samples:
+        first_sample = f'  - "{samples[0]}"'
+        if _current_len([tpl["voice_line"], first_sample]) <= _MAX_STYLE_SECTION_CHARS:
+            s_lines.append(tpl["voice_line"])
+            s_lines.append(first_sample)
+            for s in samples[1:]:
+                sample_line = f'  - "{s}"'
+                if _current_len([sample_line]) <= _MAX_STYLE_SECTION_CHARS:
+                    s_lines.append(sample_line)
+
+    return s_lines
 
 
 def render_bde_system_prompt(
@@ -253,16 +304,7 @@ def render_bde_system_prompt(
     lines.extend(["", tpl["e_heading"]])
     lines.extend(f"- {item}" for item in bde.evaluation_criteria)
 
-    lines.extend(["", tpl["s_heading"]])
-    style_rules = bde.style_rules or tpl["default_style"]
-    lines.extend(f"- {rule}" for rule in style_rules)
-    lines.extend(f"- {habit}" for habit in bde.speech_habits)
-    if top_phrases or top_emojis:
-        brief_bits = tpl["micro_sep"].join(f"`{p}`" for p in [*top_phrases[:6], *top_emojis[:4]])
-        lines.append(tpl["micro_line"].format(bits=brief_bits))
-    if voice_samples:
-        lines.append(tpl["voice_line"])
-        lines.extend(f'  - "{s}"' for s in voice_samples)
+    lines.extend(["", *_render_style_section(bde, tpl, top_phrases, top_emojis, voice_samples)])
 
     lines.extend(["", tpl["guard_heading"], *tpl["guardrails"], ""])
     return "\n".join(lines)
@@ -345,7 +387,7 @@ def run_export_pipeline(
             if micro_summary_path.exists()
             else None
         )
-        voice_samples = _select_voice_samples(cards, limit=4)
+        voice_samples = _select_voice_samples(cards, limit=3)
         prompt_md = render_bde_system_prompt(
             bde,
             persona.display_name,
@@ -357,6 +399,31 @@ def run_export_pipeline(
         (export_dir / "system_prompt_bde.md").write_text(prompt_md, encoding="utf-8")
         summary["bde_exported"] = True
         summary["voice_samples_injected"] = len(voice_samples)
+
+        meta_path = export_dir / "persona.json"
+        meta: dict[str, Any] = {}
+        if meta_path.exists():
+            try:
+                loaded_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(loaded_meta, dict):
+                    meta = loaded_meta
+            except json.JSONDecodeError:
+                meta = {}
+        meta.setdefault("id", persona.persona_id)
+        meta.setdefault("displayName", persona.display_name)
+        meta.setdefault("nativeLanguage", persona.native_language)
+        valid_examples = [
+            {"user": str(ex.get("user") or "").strip(), "assistant": str(ex.get("assistant") or "").strip()}
+            for ex in bde.style_examples[:2]
+            if isinstance(ex, dict)
+            and str(ex.get("user") or "").strip()
+            and str(ex.get("assistant") or "").strip()
+        ]
+        if valid_examples:
+            meta["styleExamples"] = valid_examples
+        meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        summary["persona_meta_exported"] = True
+        summary["style_examples_exported"] = len(valid_examples)
 
     exported_eval: list[str] = []
     for name in ("train.jsonl", "holdout.jsonl"):
