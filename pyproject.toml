@@ -27,6 +27,9 @@ bde-forge = "bde_persona_forge.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"bde_persona_forge.web" = ["index.html", "styles.css", "app.js"]
+
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]

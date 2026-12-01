@@ -14,15 +14,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from ..adapters import fetch_source
 from ..config import load_persona_config
 from ..llm import OpenAICompatClient, load_dotenv_file
-from ..pipeline.clean import run_clean_files
 from ..pipeline.export import run_export_pipeline
 from ..pipeline.extract import run_extract_pipeline
-from ..pipeline.split import run_split_file
-from ..pipeline.validate import check_split_leakage
-from ..schemas import CleanedRecord
+from ..pipeline.workflow import clean_corpus, fetch_corpus, resolve_data_dir, split_corpus
 
 
 class TaskRunner:
@@ -88,12 +84,6 @@ class TaskRunner:
 
         threading.Thread(target=_worker, daemon=True).start()
         return True
-
-
-def _resolve_data_dir(root_dir: Path, persona_id: str) -> Path:
-    override = os.environ.get("BDE_FORGE_DATA_DIR")
-    base = Path(override).resolve() if override else (root_dir / "data")
-    return base / persona_id
 
 
 def _count_jsonl(path: Path) -> int:
@@ -172,7 +162,14 @@ def _save_env_settings(root_dir: Path, payload: dict[str, Any]) -> dict[str, Any
 
 def create_server(root_dir: Path, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
     root_dir = root_dir.resolve()
-    index_html = (Path(__file__).parent / "index.html").read_text(encoding="utf-8")
+    web_dir = Path(__file__).parent
+    index_page = ("text/html", (web_dir / "index.html").read_bytes())
+    static_files = {
+        "/": index_page,
+        "/index.html": index_page,
+        "/styles.css": ("text/css", (web_dir / "styles.css").read_bytes()),
+        "/app.js": ("text/javascript", (web_dir / "app.js").read_bytes()),
+    }
     runner = TaskRunner()
 
     class Handler(BaseHTTPRequestHandler):
@@ -198,10 +195,10 @@ def create_server(root_dir: Path, host: str = "127.0.0.1", port: int = 8765) -> 
             path = parsed.path
             qs = parse_qs(parsed.query)
 
-            if path == "/" or path == "/index.html":
-                body = index_html.encode("utf-8")
+            if path in static_files:
+                content_type, body = static_files[path]
                 self.send_response(HTTPStatus.OK)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Type", f"{content_type}; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -230,7 +227,7 @@ def create_server(root_dir: Path, host: str = "127.0.0.1", port: int = 8765) -> 
                 if not persona_id:
                     self._send_json({"error": "missing persona"}, 400)
                     return
-                data_dir = _resolve_data_dir(root_dir, persona_id)
+                data_dir = resolve_data_dir(root_dir, persona_id)
                 raw_dir = data_dir / "01-raw"
                 raw_count = sum(_count_jsonl(fp) for fp in raw_dir.glob("*.jsonl")) if raw_dir.exists() else 0
                 cleaned_file = data_dir / "02-cleaned" / "cleaned.jsonl"
@@ -278,7 +275,7 @@ def create_server(root_dir: Path, host: str = "127.0.0.1", port: int = 8765) -> 
                 kind = (qs.get("kind") or ["cleaned"])[0]
                 query = (qs.get("q") or [""])[0]
                 limit = min(int((qs.get("limit") or ["40"])[0]), 200)
-                data_dir = _resolve_data_dir(root_dir, persona_id)
+                data_dir = resolve_data_dir(root_dir, persona_id)
                 mapping = {
                     "cleaned": data_dir / "02-cleaned" / "cleaned.jsonl",
                     "micro": data_dir / "02-cleaned" / "micro_reactions.jsonl",
@@ -298,7 +295,7 @@ def create_server(root_dir: Path, host: str = "127.0.0.1", port: int = 8765) -> 
 
             if path == "/api/bde-prompt":
                 persona_id = (qs.get("persona") or [""])[0]
-                data_dir = _resolve_data_dir(root_dir, persona_id)
+                data_dir = resolve_data_dir(root_dir, persona_id)
                 p = data_dir / "05-exports" / "system_prompt_bde.md"
                 if not p.exists():
                     self._send_json({"exists": False, "content": ""})
@@ -367,30 +364,16 @@ def create_server(root_dir: Path, host: str = "127.0.0.1", port: int = 8765) -> 
                     if action == "fetch":
                         def _job(log):
                             persona = load_persona_config(pid, root_dir)
-                            raw_dir = _resolve_data_dir(root_dir, pid) / "01-raw"
-                            raw_dir.mkdir(parents=True, exist_ok=True)
-                            selected = set(body.get("sources") or []) or None
-                            total = 0
-                            for src in persona.sources:
-                                if not src.enabled or (selected and src.id not in selected):
-                                    continue
-                                out = raw_dir / f"{src.id}.jsonl"
-                                log(f"[fetch] {src.id} ({src.type}) ...")
-                                cnt = 0
-                                with out.open("w", encoding="utf-8") as f:
-                                    for rec in fetch_source(persona, src, root_dir):
-                                        f.write(rec.model_dump_json() + "\n")
-                                        cnt += 1
-                                log(f"  saved {cnt} records -> {out.name}")
-                                total += cnt
+                            data_dir = resolve_data_dir(root_dir, pid)
+                            total = fetch_corpus(root_dir, data_dir, persona, sources=set(body.get("sources") or []), log=log)
                             return {"total_raw": total}
                         return _job
 
                     if action == "clean":
                         def _job(log):
                             persona = load_persona_config(pid, root_dir)
-                            dd = _resolve_data_dir(root_dir, pid)
-                            stats = run_clean_files(dd / "01-raw", dd / "02-cleaned" / "cleaned.jsonl", persona.cleaning)
+                            data_dir = resolve_data_dir(root_dir, pid)
+                            _, stats = clean_corpus(data_dir, persona)
                             log(json.dumps(stats, ensure_ascii=False))
                             return stats
                         return _job
@@ -398,17 +381,10 @@ def create_server(root_dir: Path, host: str = "127.0.0.1", port: int = 8765) -> 
                     if action == "split":
                         def _job(log):
                             persona = load_persona_config(pid, root_dir)
-                            dd = _resolve_data_dir(root_dir, pid)
-                            splits_dir = dd / "03-splits"
-                            summary = run_split_file(dd / "02-cleaned" / "cleaned.jsonl", splits_dir, persona.splitting)
-
-                            def _load(name: str):
-                                p = splits_dir / f"{name}.jsonl"
-                                return [CleanedRecord.model_validate_json(ln) for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
-
-                            errs = check_split_leakage(_load("memory_pool"), _load("train_pool"), _load("holdout_pool"))
-                            if errs:
-                                raise RuntimeError("Leakage check failed: " + "; ".join(errs))
+                            data_dir = resolve_data_dir(root_dir, pid)
+                            summary, errors = split_corpus(data_dir, persona)
+                            if errors:
+                                raise RuntimeError("Leakage check failed: " + "; ".join(errors))
                             log("Leakage check PASSED: " + json.dumps(summary, ensure_ascii=False))
                             return summary
                         return _job
@@ -417,7 +393,7 @@ def create_server(root_dir: Path, host: str = "127.0.0.1", port: int = 8765) -> 
                         def _job(log):
                             load_dotenv_file(root_dir)
                             persona = load_persona_config(pid, root_dir)
-                            dd = _resolve_data_dir(root_dir, pid)
+                            dd = resolve_data_dir(root_dir, pid)
                             llm = OpenAICompatClient()
                             stage = str(body.get("stage") or "all")
                             max_docs = body.get("max_docs")
@@ -438,7 +414,7 @@ def create_server(root_dir: Path, host: str = "127.0.0.1", port: int = 8765) -> 
                     if action == "export":
                         def _job(log):
                             persona = load_persona_config(pid, root_dir)
-                            dd = _resolve_data_dir(root_dir, pid)
+                            dd = resolve_data_dir(root_dir, pid)
                             dsh_dir_str = str(body.get("dsh_memories_dir") or "").strip()
                             dsh_dir = Path(dsh_dir_str).resolve() if dsh_dir_str else None
                             summary = run_export_pipeline(dd, persona, dsh_memories_dir=dsh_dir)

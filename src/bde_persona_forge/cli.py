@@ -2,18 +2,14 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from collections import Counter
 from pathlib import Path
 
-from .adapters import fetch_source
 from .config import load_persona_config
 from .llm import OpenAICompatClient, load_dotenv_file
-from .pipeline.clean import run_clean_files
 from .pipeline.export import run_export_pipeline
 from .pipeline.extract import run_extract_pipeline
-from .pipeline.split import run_split_file
-from .pipeline.validate import check_split_leakage
+from .pipeline.workflow import clean_corpus, fetch_corpus, resolve_data_dir, split_corpus
 from .schemas import CleanedRecord
 from .web.server import serve_ui
 
@@ -24,37 +20,11 @@ def _resolve_root(root_arg: str | None) -> Path:
     return Path.cwd().resolve()
 
 
-def _resolve_data_dir(root_dir: Path, persona_id: str) -> Path:
-    override = os.environ.get("BDE_FORGE_DATA_DIR")
-    base = Path(override).resolve() if override else (root_dir / "data")
-    return base / persona_id
-
-
 def cmd_fetch(args: argparse.Namespace) -> int:
     root_dir = _resolve_root(args.root)
     persona = load_persona_config(args.persona, root_dir)
-    raw_dir = _resolve_data_dir(root_dir, persona.persona_id) / "01-raw"
-    raw_dir.mkdir(parents=True, exist_ok=True)
-
-    selected = set(args.source) if args.source else None
-    total = 0
-
-    for src in persona.sources:
-        if not src.enabled:
-            print(f"[skip] {src.id} (disabled)")
-            continue
-        if selected and src.id not in selected:
-            continue
-
-        out_path = raw_dir / f"{src.id}.jsonl"
-        count = 0
-        print(f"[fetch] {src.id} ({src.type}) -> {out_path}")
-        with out_path.open("w", encoding="utf-8") as f:
-            for rec in fetch_source(persona, src, root_dir):
-                f.write(rec.model_dump_json() + "\n")
-                count += 1
-        print(f"  saved {count} records")
-        total += count
+    data_dir = resolve_data_dir(root_dir, persona.persona_id)
+    total = fetch_corpus(root_dir, data_dir, persona, sources=set(args.source or []), log=print)
 
     print(f"[done] total raw records saved: {total}")
     return 0
@@ -63,14 +33,11 @@ def cmd_fetch(args: argparse.Namespace) -> int:
 def cmd_clean(args: argparse.Namespace) -> int:
     root_dir = _resolve_root(args.root)
     persona = load_persona_config(args.persona, root_dir)
-    data_dir = _resolve_data_dir(root_dir, persona.persona_id)
+    data_dir = resolve_data_dir(root_dir, persona.persona_id)
     raw_dir = data_dir / "01-raw"
-    out_file = data_dir / "02-cleaned" / "cleaned.jsonl"
-
     if not raw_dir.exists():
         raise FileNotFoundError(f"Raw directory not found: {raw_dir}. Run `fetch` first.")
-
-    stats = run_clean_files(raw_dir, out_file, persona.cleaning)
+    out_file, stats = clean_corpus(data_dir, persona)
     print(f"[clean] output -> {out_file}")
     print(json.dumps(stats, ensure_ascii=False, indent=2))
     return 0
@@ -79,27 +46,15 @@ def cmd_clean(args: argparse.Namespace) -> int:
 def cmd_split(args: argparse.Namespace) -> int:
     root_dir = _resolve_root(args.root)
     persona = load_persona_config(args.persona, root_dir)
-    data_dir = _resolve_data_dir(root_dir, persona.persona_id)
-    cleaned_file = data_dir / "02-cleaned" / "cleaned.jsonl"
-    splits_dir = data_dir / "03-splits"
-
-    if not cleaned_file.exists():
-        raise FileNotFoundError(f"Cleaned file not found: {cleaned_file}. Run `clean` first.")
-
-    summary = run_split_file(cleaned_file, splits_dir, persona.splitting)
-
-    def _load(name: str) -> list[CleanedRecord]:
-        p = splits_dir / f"{name}.jsonl"
-        return [CleanedRecord.model_validate_json(ln) for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
-
-    errors = check_split_leakage(_load("memory_pool"), _load("train_pool"), _load("holdout_pool"))
+    data_dir = resolve_data_dir(root_dir, persona.persona_id)
+    summary, errors = split_corpus(data_dir, persona)
     if errors:
         print("[ERROR] Leakage detected:")
         for e in errors:
             print(f"  - {e}")
         return 1
 
-    print(f"[split] leakage check PASSED -> {splits_dir}")
+    print(f"[split] leakage check PASSED -> {data_dir / '03-splits'}")
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0
 
@@ -108,7 +63,7 @@ def cmd_extract(args: argparse.Namespace) -> int:
     root_dir = _resolve_root(args.root)
     load_dotenv_file(root_dir)
     persona = load_persona_config(args.persona, root_dir)
-    data_dir = _resolve_data_dir(root_dir, persona.persona_id)
+    data_dir = resolve_data_dir(root_dir, persona.persona_id)
 
     llm = OpenAICompatClient(
         base_url=args.base_url,
@@ -130,7 +85,7 @@ def cmd_extract(args: argparse.Namespace) -> int:
 def cmd_export(args: argparse.Namespace) -> int:
     root_dir = _resolve_root(args.root)
     persona = load_persona_config(args.persona, root_dir)
-    data_dir = _resolve_data_dir(root_dir, persona.persona_id)
+    data_dir = resolve_data_dir(root_dir, persona.persona_id)
     dsh_dir = Path(args.dsh_memories_dir).resolve() if args.dsh_memories_dir else None
 
     summary = run_export_pipeline(data_dir, persona, dsh_memories_dir=dsh_dir)
@@ -147,7 +102,7 @@ def cmd_ui(args: argparse.Namespace) -> int:
 
 def cmd_stats(args: argparse.Namespace) -> int:
     root_dir = _resolve_root(args.root)
-    data_dir = _resolve_data_dir(root_dir, args.persona)
+    data_dir = resolve_data_dir(root_dir, args.persona)
     cleaned_file = data_dir / "02-cleaned" / "cleaned.jsonl"
     if not cleaned_file.exists():
         print(f"No cleaned dataset found at {cleaned_file}")

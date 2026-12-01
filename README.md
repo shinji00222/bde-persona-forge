@@ -46,6 +46,13 @@ python -m bde_persona_forge extract --persona my-persona --max-docs 3
 python -m bde_persona_forge export --persona my-persona
 ```
 
+## 项目结构
+
+- `src/bde_persona_forge/cli.py` 提供命令行入口，`web/` 提供本地网页和 HTTP 接口。
+- `adapters/` 接入各类语料源。`pipeline/workflow.py` 提供两个入口共用的拉取、清洗和切分流程，`pipeline/extract.py` 和 `pipeline/export.py` 负责抽取与导出。
+- `personas/_template/` 提供人物配置模板。本地 `data/<persona>/` 的阶段目录按处理顺序编号，导出结果在 `05-exports/`。
+- `tests/test_pipeline.py` 覆盖数据处理和产物，`tests/test_web.py` 覆盖本地 Web 接口和两种入口的流程一致性。
+
 ## 运行测试
 
 ```powershell

@@ -214,40 +214,6 @@ def test_extract_and_export_with_mock_llm(tmp_path: Path):
     assert "boil things down to the most fundamental truths of physics" in md_text
 
 
-def test_web_ui_server_endpoints(tmp_path: Path):
-    import threading
-    import httpx
-    from bde_persona_forge.web.server import create_server
-
-    tpl_dir = tmp_path / "personas" / "_template"
-    tpl_dir.mkdir(parents=True)
-    (tpl_dir / "persona.yaml").write_text("persona_id: example-person\ndisplay_name: Example\n", encoding="utf-8")
-
-    server = create_server(tmp_path, host="127.0.0.1", port=0)
-    port = server.server_address[1]
-    t = threading.Thread(target=server.serve_forever, daemon=True)
-    t.start()
-    try:
-        base = f"http://127.0.0.1:{port}"
-        r_html = httpx.get(f"{base}/")
-        assert r_html.status_code == 200
-        assert "BDE Persona Forge" in r_html.text
-
-        r_create = httpx.post(f"{base}/api/personas/create", json={"persona_id": "test-twin"})
-        assert r_create.status_code == 200
-        assert r_create.json()["created"] == "test-twin"
-
-        r_list = httpx.get(f"{base}/api/personas")
-        assert r_list.json()["personas"] == ["test-twin"]
-
-        r_ov = httpx.get(f"{base}/api/overview", params={"persona": "test-twin"})
-        assert r_ov.status_code == 200
-        assert r_ov.json()["counts"]["cleaned"] == 0
-    finally:
-        server.shutdown()
-        server.server_close()
-
-
 def test_podcast_speaker_filter_and_third_person_rejection():
     from bde_persona_forge.adapters.hf_podcast import _matches_source_filters
     from bde_persona_forge.pipeline.extract import _is_third_person_question
@@ -515,37 +481,6 @@ def test_clean_counts_japanese_and_korean_tokens():
     cleaned, _, stats = clean_records(raw, cfg)
     assert len(cleaned) == 2
     assert stats["kept"] == 2
-
-
-def test_web_create_persona_persists_native_language(tmp_path: Path):
-    import threading
-    import httpx
-    from bde_persona_forge.config import load_persona_config
-    from bde_persona_forge.web.server import create_server
-
-    tpl_dir = tmp_path / "personas" / "_template"
-    tpl_dir.mkdir(parents=True)
-    (tpl_dir / "persona.yaml").write_text(
-        'persona_id: example-person\ndisplay_name: Example\nnative_language: "en"\n',
-        encoding="utf-8",
-    )
-
-    server = create_server(tmp_path, host="127.0.0.1", port=0)
-    port = server.server_address[1]
-    t = threading.Thread(target=server.serve_forever, daemon=True)
-    t.start()
-    try:
-        r = httpx.post(
-            f"http://127.0.0.1:{port}/api/personas/create",
-            json={"persona_id": "zh-user", "native_language": "zh"},
-        )
-        assert r.status_code == 200
-        assert r.json()["created"] == "zh-user"
-        loaded = load_persona_config("zh-user", tmp_path)
-        assert loaded.native_language == "zh"
-    finally:
-        server.shutdown()
-        server.server_close()
 
 
 def test_extract_bde_core_parses_and_caps_style_examples():
