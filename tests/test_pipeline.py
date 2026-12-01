@@ -654,6 +654,43 @@ def test_section_s_is_positive_and_capped_under_600_chars():
     selected = _select_voice_samples(cards)
     assert len(selected) == 3
 
+    # Verify @ promo tweets are skipped and spoken interview quotes beat short tweets
+    mixed_cards = [
+        EpisodicMemoryCard(
+            id="tw-promo",
+            persona_id="demo",
+            event_date="2024-02-01",
+            topic=["promo"],
+            stance_summary="Promo.",
+            evidence="Perhaps it is now clear why @xAI and @Grok matter so much for the future!",
+            source="musk-tweets",
+            event_group="musk-tweets:2024-02",
+        ),
+        EpisodicMemoryCard(
+            id="tw-short",
+            persona_id="demo",
+            event_date="2024-02-02",
+            topic=["product"],
+            stance_summary="Tweet.",
+            evidence="The new feature is now live for everyone to try out starting right away today!",
+            source="musk-tweets",
+            event_group="musk-tweets:2024-02b",
+        ),
+        EpisodicMemoryCard(
+            id="pod-spoken",
+            persona_id="demo",
+            event_date="2024-02-03",
+            topic=["physics"],
+            stance_summary="Interview.",
+            evidence="Look, this is actually wrong because the raw physics cost per kilogram dominates everything.",
+            source="lex-fridman",
+            event_group="pod:ep10",
+        ),
+    ]
+    mixed_selected = _select_voice_samples(mixed_cards, limit=2)
+    assert all("@" not in s for s in mixed_selected)
+    assert mixed_selected[0].startswith("Look, this is actually wrong")
+
     verbose_prompt = render_bde_system_prompt(
         verbose_bde,
         "Demo",

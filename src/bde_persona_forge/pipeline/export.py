@@ -70,9 +70,19 @@ _VOICE_CUE_WORDS = (
     "不知道",
 )
 
+_VOICE_CUE_RE = re.compile(
+    "(?:"
+    + "|".join(
+        (r"\b" + re.escape(w) + r"\b") if w.isascii() else re.escape(w)
+        for w in _VOICE_CUE_WORDS
+    )
+    + ")",
+    re.IGNORECASE,
+)
+
 
 def _is_clean_voice_snippet(ev: str) -> bool:
-    if not ev or "..." in ev or "…" in ev:
+    if not ev or "@" in ev or "..." in ev or "…" in ev:
         return False
     if re.search(r"\b(?:uh+|um+|er+|ah+)\b", ev, re.IGNORECASE):
         return False
@@ -87,24 +97,29 @@ def _is_clean_voice_snippet(ev: str) -> bool:
 
 def _select_voice_samples(cards: list[EpisodicMemoryCard], limit: int = 3) -> list[str]:
     """Pick concise, punchy verbatim snippets strictly from memory_pool cards to anchor natural cadence without leakage."""
-    preferred: list[tuple[str, str]] = []
-    fallback: list[tuple[str, str]] = []
+    preferred: list[tuple[bool, int, str, str]] = []
+    fallback: list[tuple[bool, int, str, str]] = []
     for c in cards:
         ev = re.sub(r"\s+", " ", c.evidence).strip().strip('"').strip("'")
         if not _is_clean_voice_snippet(ev):
             continue
-        low = ev.lower()
-        if any(cue in low for cue in _VOICE_CUE_WORDS):
-            preferred.append((c.event_group, ev))
+        is_social = (
+            "tweet" in c.source.lower()
+            or "social" in c.source.lower()
+            or "tweet" in c.event_group.lower()
+        )
+        entry = (is_social, len(ev), c.event_group, ev)
+        if _VOICE_CUE_RE.search(ev):
+            preferred.append(entry)
         else:
-            fallback.append((c.event_group, ev))
+            fallback.append(entry)
 
-    preferred.sort(key=lambda item: len(item[1]))
-    fallback.sort(key=lambda item: len(item[1]))
+    preferred.sort(key=lambda item: (item[0], item[1]))
+    fallback.sort(key=lambda item: (item[0], item[1]))
 
     samples: list[str] = []
     seen_groups: set[str] = set()
-    for group, ev in [*preferred, *fallback]:
+    for _, _, group, ev in [*preferred, *fallback]:
         if group in seen_groups:
             continue
         seen_groups.add(group)
