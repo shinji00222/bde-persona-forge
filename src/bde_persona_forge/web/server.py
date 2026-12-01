@@ -333,6 +333,9 @@ def create_server(root_dir: Path, host: str = "127.0.0.1", port: int = 8765) -> 
                 shutil.copytree(root_dir / "personas" / "_template", dest)
                 cfg = dest / "persona.yaml"
                 txt = cfg.read_text(encoding="utf-8").replace("persona_id: example-person", f"persona_id: {pid}")
+                native_lang = str(body.get("native_language") or "").strip().replace('"', "").replace("'", "").replace("\n", "").replace("\r", "")
+                if native_lang:
+                    txt = txt.replace('native_language: "en"', f'native_language: "{native_lang}"', 1)
                 cfg.write_text(txt, encoding="utf-8")
                 self._send_json({"created": pid})
                 return

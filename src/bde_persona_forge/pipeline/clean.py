@@ -87,9 +87,13 @@ def clean_text(text: str, *, strip_urls: bool = True) -> str:
     return t
 
 
+_WORD_TOKEN_RE = re.compile(r"[A-Za-z0-9'\u00c0-\u024f\u0400-\u04ff]+|[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
+_MINHASH_TOKEN_RE = re.compile(r"[a-z0-9\u00c0-\u024f\u0400-\u04ff]+|[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
+
+
 def count_words(text: str) -> int:
-    # Works for both English (space-delimited words) and CJK characters
-    tokens = re.findall(r"[A-Za-z0-9']+|[\u4e00-\u9fff]", text)
+    # Works for Latin/accented/Cyrillic words plus CJK, Japanese kana, and Korean Hangul
+    tokens = _WORD_TOKEN_RE.findall(text)
     return len(tokens)
 
 
@@ -105,7 +109,7 @@ _HASH_PARAMS = [
 
 
 def _minhash_signature(text: str) -> tuple[int, ...]:
-    words = re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]", text.lower())
+    words = _MINHASH_TOKEN_RE.findall(text.lower())
     shingles = (
         words
         if len(words) < 3
@@ -150,7 +154,7 @@ class _SimpleLSH:
             self.buckets[b][band_key].append(doc_id)
 
 
-_EMOJI_OR_SYMBOL_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF!?]+")
+_EMOJI_OR_SYMBOL_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF!?！？]+")
 
 
 def summarize_micro_reactions(items: list[MicroReactionRecord]) -> dict[str, object]:

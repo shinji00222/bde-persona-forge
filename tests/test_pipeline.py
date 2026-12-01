@@ -334,3 +334,202 @@ def test_rfc822_tweet_event_group_normalizes_to_yyyy_mm(tmp_path: Path):
     assert len(cleaned) == 1
     assert cleaned[0].event_group == "musk-tweets:2024-10"
     assert cleaned[0].event_date == "2024-10-10"
+
+
+def test_native_language_enforced_across_all_extract_stages(tmp_path: Path):
+    captured: list[tuple[str, str]] = []
+
+    class _CapturingMockLLM(_MockLLM):
+        def chat_json(self, system_prompt: str, user_prompt: str, *, temperature: float = 0.2):
+            captured.append((system_prompt, user_prompt))
+            if "episodic memory cards" in system_prompt:
+                return {
+                    "cards": [
+                        {
+                            "topic": ["第一性原理", "physics"],
+                            "stance_summary": "从物理本质拆解问题。",
+                            "evidence": "boil things down to the most fundamental truths of physics",
+                            "event_date": "2023-11-09",
+                        }
+                    ]
+                }
+            if "BDES four-part structure" in system_prompt:
+                return {
+                    "background": ["关注第一性原理的工程师。"],
+                    "knowledge_boundaries": ["不关注奢侈品时尚。"],
+                    "decision_procedure": ["先拆解物理极限。"],
+                    "evaluation_criteria": ["以物理规律为标尺。"],
+                    "style_rules": ["直接表达，不套模板。"],
+                    "speech_habits": ["先指出关键约束。"],
+                }
+            if "boundary-negative" in system_prompt:
+                return {
+                    "items": [
+                        {
+                            "question": "你怎么看今年巴黎高定时装周？",
+                            "ground_truth": "直接承认不关注也不了解时尚圈。",
+                        }
+                    ]
+                }
+            return {
+                "items": [
+                    {
+                        "question": "你如何拆解复杂的工程成本问题？",
+                        "ground_truth": "把问题拆回到原材料和物理极限。",
+                        "rubric_focus": ["decision", "evaluation"],
+                    }
+                ]
+            }
+
+    persona = PersonaConfig(persona_id="zh-twin", display_name="测试双语人", native_language="zh", aliases=["双语"])
+    splits_dir = tmp_path / "03-splits"
+    splits_dir.mkdir(parents=True)
+
+    mem_doc = CleanedRecord(
+        doc_id="m1",
+        persona_id="zh-twin",
+        source_id="pod",
+        content_kind="interview",
+        event_group="pod:ep1",
+        event_date="2023-11-09",
+        text="You have to boil things down to the most fundamental truths of physics and reason up from there.",
+        word_count=17,
+    )
+    train_doc = mem_doc.model_copy(update={"doc_id": "t1", "event_group": "pod:ep2"})
+    holdout_doc = mem_doc.model_copy(update={"doc_id": "h1", "event_group": "pod:ep3"})
+
+    (splits_dir / "memory_pool.jsonl").write_text(mem_doc.model_dump_json() + "\n", encoding="utf-8")
+    (splits_dir / "train_pool.jsonl").write_text(train_doc.model_dump_json() + "\n", encoding="utf-8")
+    (splits_dir / "holdout_pool.jsonl").write_text(holdout_doc.model_dump_json() + "\n", encoding="utf-8")
+
+    report = run_extract_pipeline(tmp_path, persona, _CapturingMockLLM(), stage="all")
+    assert report["memories"]["accepted_cards"] == 1
+    assert report["eval"]["train_items"] == 2
+    assert report["eval"]["holdout_items"] == 2
+
+    # Expect: memories (1) + bde (1) + train (1) + train_neg (1) + holdout (1) + holdout_neg (1) = 6 calls
+    assert len(captured) == 6
+    for sys_p, usr_p in captured:
+        assert "Native language: zh" in usr_p
+        if "episodic memory cards" in sys_p:
+            assert "NEVER translate" in sys_p
+
+
+def test_multilingual_third_person_question_filter():
+    from bde_persona_forge.pipeline.extract import _is_third_person_question
+
+    zh_persona = PersonaConfig(persona_id="zh-p", display_name="埃隆·马斯克", native_language="zh", aliases=["马斯克", "Lei"])
+    assert _is_third_person_question("马斯克怎么看待火星殖民？", zh_persona) is True
+    assert _is_third_person_question("埃隆·马斯克对造车有什么看法？", zh_persona) is True
+    assert _is_third_person_question("你怎么看待火星殖民？", zh_persona) is False
+
+    ja_persona = PersonaConfig(persona_id="ja-p", display_name="山田太郎", native_language="ja", aliases=["イーロン"])
+    assert _is_third_person_question("イーロンはどう思いますか？", ja_persona) is True
+    assert _is_third_person_question("あなたはどう思いますか？", ja_persona) is False
+
+
+def test_export_templates_for_ja_ko_and_fallback_fr():
+    from bde_persona_forge.pipeline.export import render_bde_system_prompt, render_memory_markdown
+    from bde_persona_forge.schemas import BDECore
+
+    bde = BDECore(
+        persona_id="demo",
+        background=["背景項目"],
+        knowledge_boundaries=["境界外"],
+        decision_procedure=["判断基準"],
+        evaluation_criteria=["レッドライン"],
+    )
+    ja_bde = render_bde_system_prompt(bde, "山田太郎", "ja")
+    assert "常駐コア認知層 (BDES)" in ja_bde
+    assert "母語：日本語" in ja_bde
+    assert "## D · 意思決定と思考の手順" in ja_bde
+
+    ko_bde = render_bde_system_prompt(bde, "김철수", "ko")
+    assert "상주 핵심 인지층 (BDES)" in ko_bde
+    assert "모국어: 한국어" in ko_bde
+    assert "## D · 의사결정 및 사고 절차" in ko_bde
+
+    fr_bde = render_bde_system_prompt(bde, "Jean Dupont", "French")
+    assert "Native language: French" in fr_bde
+    assert "## D · Decision Procedure" in fr_bde
+
+    card = EpisodicMemoryCard(
+        id="c1",
+        persona_id="demo",
+        event_date="2024-01-01",
+        topic=["AI"],
+        stance_summary="要約",
+        evidence="Original quote",
+        source="Podcast",
+        event_group="pod:1",
+    )
+    assert "## 立場・見解の要約" in render_memory_markdown(card, "ja")
+    assert "## 입장 요약" in render_memory_markdown(card, "ko")
+    assert "## Stance Summary" in render_memory_markdown(card, "French")
+
+
+def test_clean_counts_japanese_and_korean_tokens():
+    from bde_persona_forge.pipeline.clean import count_words
+
+    ja_text = "今日は新しいロケットの設計について話します。コストと物理学が重要です。"
+    ko_text = "오늘 새로운 로켓 설계에 대해 이야기합니다. 비용과 물리학이 중요합니다."
+    assert count_words(ja_text) > 20
+    assert count_words(ko_text) > 15
+
+    cfg = CleaningConfig(min_words_interview=10)
+    raw = [
+        RawRecord(
+            record_id="ja-1",
+            persona_id="ja-p",
+            source_id="pod",
+            source_type="local_text",
+            content_kind="interview",
+            event_group="pod:1",
+            event_date="2024-05-01",
+            text=ja_text,
+        ),
+        RawRecord(
+            record_id="ko-1",
+            persona_id="ko-p",
+            source_id="pod",
+            source_type="local_text",
+            content_kind="interview",
+            event_group="pod:2",
+            event_date="2024-05-02",
+            text=ko_text,
+        ),
+    ]
+    cleaned, _, stats = clean_records(raw, cfg)
+    assert len(cleaned) == 2
+    assert stats["kept"] == 2
+
+
+def test_web_create_persona_persists_native_language(tmp_path: Path):
+    import threading
+    import httpx
+    from bde_persona_forge.config import load_persona_config
+    from bde_persona_forge.web.server import create_server
+
+    tpl_dir = tmp_path / "personas" / "_template"
+    tpl_dir.mkdir(parents=True)
+    (tpl_dir / "persona.yaml").write_text(
+        'persona_id: example-person\ndisplay_name: Example\nnative_language: "en"\n',
+        encoding="utf-8",
+    )
+
+    server = create_server(tmp_path, host="127.0.0.1", port=0)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        r = httpx.post(
+            f"http://127.0.0.1:{port}/api/personas/create",
+            json={"persona_id": "zh-user", "native_language": "zh"},
+        )
+        assert r.status_code == 200
+        assert r.json()["created"] == "zh-user"
+        loaded = load_persona_config("zh-user", tmp_path)
+        assert loaded.native_language == "zh"
+    finally:
+        server.shutdown()
+        server.server_close()

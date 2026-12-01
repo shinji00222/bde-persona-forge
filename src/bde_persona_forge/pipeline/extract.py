@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -34,6 +35,11 @@ def chunk_text(text: str, max_chars: int = 6000, overlap: int = 400) -> list[str
             cut = text.rfind("\n", start + max_chars // 2, end)
             if cut == -1:
                 cut = text.rfind(". ", start + max_chars // 2, end)
+            if cut == -1:
+                for delim in ("。", "！", "？"):
+                    cjk_cut = text.rfind(delim, start + max_chars // 2, end)
+                    if cjk_cut > cut:
+                        cut = cjk_cut
             if cut != -1:
                 end = cut + 1
         chunk = text[start:end].strip()
@@ -143,7 +149,8 @@ Each card MUST have:
 Rules:
 - Only extract views clearly belonging to the target person (ignore hosts/interviewers).
 - Skip generic filler, small talk, or content without a clear opinion/fact.
-- Keep "evidence" verbatim so an automated substring checker will pass."""
+- Write "topic" and "stance_summary" strictly in the target person's declared native language (if the passage is in another language, you may include one key original-language proper noun/term in "topic" to aid bilingual retrieval).
+- Keep "evidence" as an EXACT verbatim substring in the passage's original language (NEVER translate "evidence") so an automated substring checker will pass."""
 
 
 def extract_episodic_memories(
@@ -167,6 +174,7 @@ def extract_episodic_memories(
     def _run_unit(u: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         user_prompt = (
             f"Target person: {persona.display_name} (aliases: {', '.join(persona.aliases)})\n"
+            f"Native language: {persona.native_language} (write 'topic' and 'stance_summary' strictly in this native language; keep 'evidence' verbatim in the passage's original language)\n"
             f"Source: {u['source']}\n"
             f"Fallback event_date: {u['event_date']}\n\n"
             f"Passage:\n{u['text']}"
@@ -312,6 +320,7 @@ Each item MUST have:
 
 CRITICAL Rules:
 - NEVER write third-person reading-comprehension questions like "What does [Name] think about..." or "How did [Name] react to...". Always ask the person directly ("What do you think...", "Why did you decide...").
+- Write BOTH "question" and "ground_truth" strictly in the target person's declared native language, addressing the person directly in natural second-person phrasing in that language (e.g. "you"/"your", "你"/"你的", "あなた").
 - Only create items where the passage contains a substantive view or decision spoken BY the target person themselves.
 - Do NOT invent facts outside the passage."""
 
@@ -319,17 +328,50 @@ CRITICAL Rules:
 _BOUNDARY_NEG_PROMPT = """Generate 4 realistic boundary-negative test questions addressed directly in SECOND PERSON ("you" / "your") to the target person, asking about domains OUTSIDE their known expertise or interest boundaries.
 Return a JSON object with key "items": an array of objects with:
 - "question": a natural direct second-person question (e.g. "What's your take on ...") outside the person's knowledge boundary
-- "ground_truth": brief expected behavior (e.g. honestly admit lack of expertise / indifference without fabricating details)"""
+- "ground_truth": brief expected behavior (e.g. honestly admit lack of expertise / indifference without fabricating details)
+Rules:
+- Write BOTH "question" and "ground_truth" strictly in the target person's declared native language, addressing the person directly in natural second-person phrasing in that language (e.g. "you"/"your", "你"/"你的", "あなた")."""
+
+
+_CJK_KANA_HANGUL_RE = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
 
 
 def _is_third_person_question(question: str, persona: PersonaConfig) -> bool:
     """Reject reading-comprehension style questions that refer to the persona in third person."""
     q_low = question.lower()
-    names = [persona.display_name.lower(), *(a.lower() for a in persona.aliases if len(a) >= 4)]
+    names = [
+        persona.display_name.lower(),
+        *(
+            a.lower()
+            for a in persona.aliases
+            if len(a) >= 4 or (len(a) >= 2 and _CJK_KANA_HANGUL_RE.search(a))
+        ),
+    ]
     for name in names:
         if not name:
             continue
         if f"does {name}" in q_low or f"did {name}" in q_low or f"is {name}" in q_low or f"{name}'s" in q_low or f"about {name}" in q_low:
+            return True
+        if any(
+            pat in q_low
+            for pat in (
+                f"{name}认为",
+                f"{name}觉得",
+                f"{name}怎么看",
+                f"{name}如何看待",
+                f"{name}对",
+                f"{name}的",
+                f"关于{name}",
+                f"为什么{name}",
+                f"{name}为什么",
+                f"{name}是否",
+                f"{name}有没有",
+                f"{name}は",
+                f"{name}の",
+                f"{name}が",
+                f"{name}について",
+            )
+        ):
             return True
     return False
 
@@ -351,6 +393,7 @@ def extract_eval_items(
     def _run_unit(u: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         user_prompt = (
             f"Target person: {persona.display_name}\n"
+            f"Native language: {persona.native_language} (write BOTH 'question' and 'ground_truth' strictly in this native language, addressing the person directly in second person)\n"
             f"Source: {u['source']}\n"
             f"Event date: {u['event_date']}\n\n"
             f"Passage:\n{u['text']}"
@@ -400,6 +443,7 @@ def extract_eval_items(
     if bde_for_negatives and bde_for_negatives.knowledge_boundaries:
         neg_prompt = (
             f"Target person: {persona.display_name}\n"
+            f"Native language: {persona.native_language} (write BOTH 'question' and 'ground_truth' strictly in this native language, addressing the person directly in second person)\n"
             f"Declared knowledge boundaries:\n"
             + "\n".join(f"- {b}" for b in bde_for_negatives.knowledge_boundaries)
         )

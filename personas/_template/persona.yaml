@@ -4,7 +4,7 @@
 
 persona_id: example-person
 display_name: "Example Person"
-native_language: "en"  # e.g. "en" or "zh"; written into BDE and used for all exported headings
+native_language: "en"  # e.g. "en", "zh", "ja", "ko"; controls BDES core, episodic memory topics/summaries, eval QA sets, and exported headings (evidence stays verbatim in source language)
 aliases:
   - "Example"
   - "E. Person"
