@@ -1,0 +1,69 @@
+# Persona recipe template
+# Copy this folder to personas/<persona-id>/persona.yaml (git-ignored by default)
+# and fill in your own public or local data sources.
+
+persona_id: example-person
+display_name: "Example Person"
+native_language: "en"  # e.g. "en" or "zh"; written into BDE and used for all exported headings
+aliases:
+  - "Example"
+  - "E. Person"
+
+# Data sources (fetched in streaming mode whenever possible)
+sources:
+  - id: podcast-interviews
+    type: hf_podcast
+    enabled: false
+    dataset: "owner/podcast-dataset"
+    split: "train"
+    # Match speaker/guest or title containing any of these keywords (case-insensitive)
+    match_fields: ["guest", "title", "episode_name"]
+    match_keywords: ["Example Person"]
+    text_field: "text"
+    date_field: "date"
+    title_field: "title"
+    max_records: null
+
+  - id: earnings-calls
+    type: hf_earnings
+    enabled: false
+    dataset: "owner/earnings-transcripts"
+    split: "train"
+    ticker_field: "symbol"
+    ticker_values: ["EXAMPLE"]
+    text_field: "transcript"
+    date_field: "date"
+    max_records: null
+
+  - id: social-posts
+    type: tweets_json
+    enabled: false
+    # Supports either remote HTTPS URL or local file path
+    url: "https://example.com/posts.json"
+    text_field: "text"
+    date_field: "createdAt"
+    id_field: "id"
+    max_records: null
+
+  - id: local-notes
+    type: local_text
+    enabled: false
+    # Directory containing local .txt / .md / .jsonl transcripts
+    path: "./data/example-person/00-manual"
+
+# Deterministic cleaning rules (Step 2)
+cleaning:
+  min_words_interview: 20
+  min_words_social: 15
+  drop_retweets: true
+  drop_replies_without_context: true
+  strip_urls: true
+  dedup_threshold: 0.85
+  require_event_date: false
+
+# Leakage-free splitting rules (Step 3, upcoming)
+splitting:
+  memory_ratio: 0.70
+  train_ratio: 0.15
+  holdout_ratio: 0.15
+  prefer_recent_for_holdout: true

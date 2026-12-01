@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Personal / Persona Data Assets (NEVER commit)
+data/
+outputs/
+exports/
+*.jsonl
+*.parquet
+*.csv
+*.sqlite
+*.db
+
+# Local Persona Configs (only keep generic template in repo)
+personas/*
+!personas/_template/
+!personas/_template/**
+
+# Local OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

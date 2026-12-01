@@ -1,0 +1,820 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BDE Persona Forge — 数字孪生语料工作台</title>
+  <style>
+    :root {
+      --bg: #f6f7fb;
+      --panel: #ffffff;
+      --border: #e5e7eb;
+      --text: #111827;
+      --muted: #6b7280;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --ok: #16a34a;
+      --warn: #d97706;
+      --err: #dc2626;
+      --radius: 12px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+    header {
+      height: 58px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      padding: 0 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-shrink: 0;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 16px;
+    }
+    .brand-badge {
+      background: var(--accent);
+      color: #fff;
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+    .header-controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    select, input, textarea {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 13px;
+      background: #fff;
+      color: var(--text);
+      outline: none;
+    }
+    select:focus, input:focus, textarea:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+    }
+    button {
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text);
+      border-radius: 8px;
+      padding: 7px 13px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    button:hover { background: #f9fafb; border-color: #d1d5db; }
+    button.primary {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+    }
+    button.primary:hover { background: #1d4ed8; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      margin-right: 6px;
+      background: var(--warn);
+    }
+    .dot.ok { background: var(--ok); }
+    .layout {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+    }
+    aside {
+      width: 216px;
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      padding: 14px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .nav-btn {
+      text-align: left;
+      border: none;
+      background: transparent;
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 13.5px;
+      color: #374151;
+    }
+    .nav-btn:hover { background: #f3f4f6; }
+    .nav-btn.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    main {
+      flex: 1;
+      padding: 20px 24px;
+      overflow-y: auto;
+      min-width: 0;
+    }
+    .view { display: none; }
+    .view.active { display: block; }
+    .cards-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .stat-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+    }
+    .stat-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+    .stat-value { font-size: 26px; font-weight: 700; letter-spacing: -0.5px; }
+    .stat-sub { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+      margin-bottom: 16px;
+    }
+    .panel h3 {
+      margin: 0 0 12px 0;
+      font-size: 15px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .step-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 11px 0;
+      border-bottom: 1px solid #f3f4f6;
+      flex-wrap: wrap;
+    }
+    .step-row:last-child { border-bottom: none; }
+    .step-info { flex: 1; min-width: 240px; }
+    .step-title { font-weight: 600; font-size: 13.5px; }
+    .step-desc { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .step-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .log-box {
+      background: #0f172a;
+      color: #e2e8f0;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.55;
+      padding: 14px;
+      border-radius: 10px;
+      height: 210px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .tag {
+      display: inline-block;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      background: #f3f4f6;
+      color: #374151;
+      margin: 3px 4px 3px 0;
+    }
+    .tag.blue { background: var(--accent-soft); color: var(--accent); }
+    .tag.green { background: #dcfce7; color: #166534; }
+    .tag.amber { background: #fef3c7; color: #92400e; }
+    .record-item {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-bottom: 10px;
+      background: #fff;
+    }
+    .record-meta {
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 6px;
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .record-text {
+      font-size: 13px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      max-height: 180px;
+      overflow-y: auto;
+    }
+    .evidence-quote {
+      margin-top: 8px;
+      padding: 8px 12px;
+      border-left: 3px solid var(--accent);
+      background: #f8fafc;
+      font-size: 12.5px;
+      color: #334155;
+    }
+    .toolbar {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    pre.prompt-box {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      max-height: 460px;
+      overflow-y: auto;
+    }
+    textarea.yaml-editor {
+      width: 100%;
+      height: 460px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.55;
+      padding: 12px;
+    }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.45);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: #fff;
+      border-radius: 14px;
+      width: 440px;
+      max-width: 92vw;
+      padding: 20px;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.18);
+    }
+    .modal h3 { margin: 0 0 14px 0; font-size: 16px; }
+    .field { margin-bottom: 12px; }
+    .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .field input { width: 100%; }
+    .modal-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: #111827;
+      color: #fff;
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s;
+      z-index: 60;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>BDE Persona Forge</span>
+      <span class="brand-badge">Local Workbench</span>
+    </div>
+    <div class="header-controls">
+      <label style="font-size:12px;color:var(--muted)">当前人物：</label>
+      <select id="personaSelect"></select>
+      <button id="btnNewPersona">+ 新建人物</button>
+      <button id="btnSettings"><span id="apiDot" class="dot"></span>DeepSeek API 设置</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside>
+      <button class="nav-btn active" data-view="pipeline">流水线控制台</button>
+      <button class="nav-btn" data-view="corpus">语料与微反应</button>
+      <button class="nav-btn" data-view="assets">三层资产预览</button>
+      <button class="nav-btn" data-view="config">人物配方 (YAML)</button>
+    </aside>
+
+    <main>
+      <!-- View 1: Pipeline -->
+      <section id="view-pipeline" class="view active">
+        <div class="cards-grid">
+          <div class="stat-card">
+            <div class="stat-label">原始语料 (01-raw)</div>
+            <div class="stat-value" id="statRaw">-</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">清洗主语料 (02-cleaned)</div>
+            <div class="stat-value" id="statCleaned">-</div>
+            <div class="stat-sub" id="statSplits"></div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">微反应池 (风格/测试)</div>
+            <div class="stat-value" id="statMicro">-</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">情景记忆卡片 (Layer 2)</div>
+            <div class="stat-value" id="statCards">-</div>
+            <div class="stat-sub" id="statEval"></div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h3>
+            <span>五步语料构建流水线</span>
+            <button id="btnRefresh">刷新状态</button>
+          </h3>
+
+          <div class="step-row">
+            <div class="step-info">
+              <div class="step-title">1. 流式拉取数据源 (fetch)</div>
+              <div class="step-desc">按 persona.yaml 流式拉取已启用的播客 / 财报 / 推文 / 本地文档。</div>
+            </div>
+            <div class="step-actions">
+              <button class="run-btn" data-action="fetch">运行 fetch</button>
+            </div>
+          </div>
+
+          <div class="step-row">
+            <div class="step-info">
+              <div class="step-title">2. 双轨硬清洗与去重 (clean)</div>
+              <div class="step-desc">日期归一化、MinHash 去重，并将短表情/极简回复分流进 micro_reactions.jsonl。</div>
+            </div>
+            <div class="step-actions">
+              <button class="run-btn" data-action="clean">运行 clean</button>
+            </div>
+          </div>
+
+          <div class="step-row">
+            <div class="step-info">
+              <div class="step-title">3. 防泄漏物理切分 (split)</div>
+              <div class="step-desc">按 event_group 严格隔离 memory_pool / train_pool / holdout_pool 并校验零重叠。</div>
+            </div>
+            <div class="step-actions">
+              <button class="run-btn" data-action="split">运行 split</button>
+            </div>
+          </div>
+
+          <div class="step-row">
+            <div class="step-info">
+              <div class="step-title">4. LLM 三路抽取 (extract · DeepSeek)</div>
+              <div class="step-desc">抽取情景记忆（原文子串硬校验）、BDE 初稿与 train/holdout 评测集。建议先限制数量小批量试跑。</div>
+            </div>
+            <div class="step-actions">
+              <select id="extractStage">
+                <option value="all">全部 (all)</option>
+                <option value="memories">仅情景记忆</option>
+                <option value="bde">仅 BDE 初稿</option>
+                <option value="eval">仅评测集</option>
+              </select>
+              <input id="extractMaxDocs" type="number" min="1" value="2" style="width:86px" title="每池最多文档数" placeholder="max_docs" />
+              <input id="extractMaxChunks" type="number" min="1" value="4" style="width:94px" title="每池最多切片数" placeholder="max_chunks" />
+              <button class="primary run-btn" data-action="extract">运行 extract</button>
+            </div>
+          </div>
+
+          <div class="step-row">
+            <div class="step-info">
+              <div class="step-title">5. 导出三层资产 (export)</div>
+              <div class="step-desc">生成 system_prompt_bde.md、带 YAML Frontmatter 的 Markdown 记忆与评测集。</div>
+            </div>
+            <div class="step-actions">
+              <input id="exportDshDir" type="text" style="width:240px" placeholder="可选：同步到 DSH 记忆目录路径" />
+              <button class="primary run-btn" data-action="export">运行 export</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h3>
+            <span>实时任务日志</span>
+            <span id="taskStatusBadge" class="tag">空闲</span>
+          </h3>
+          <div id="logBox" class="log-box">等待执行任务...</div>
+        </div>
+      </section>
+
+      <!-- View 2: Corpus & Micro Reactions -->
+      <section id="view-corpus" class="view">
+        <div class="panel" id="microSummaryPanel">
+          <h3>微反应高频风格分布（供第 1 层风格参考，不污染第 2 层 RAG）</h3>
+          <div id="microTags">暂无统计，请先运行 clean。</div>
+        </div>
+        <div class="panel">
+          <h3>语料抽检浏览</h3>
+          <div class="toolbar">
+            <select id="corpusKind">
+              <option value="cleaned">主语料 (cleaned)</option>
+              <option value="memory_pool">memory_pool</option>
+              <option value="train_pool">train_pool</option>
+              <option value="holdout_pool">holdout_pool</option>
+              <option value="micro">微反应池 (micro_reactions)</option>
+            </select>
+            <input id="corpusQuery" type="text" placeholder="按关键词搜索..." style="width:240px" />
+            <button id="btnSearchCorpus">查询</button>
+          </div>
+          <div id="corpusList"></div>
+        </div>
+      </section>
+
+      <!-- View 3: 3-Layer Assets -->
+      <section id="view-assets" class="view">
+        <div class="panel">
+          <h3>
+            <span>第 1 层 · 常驻核心认知 Prompt (BDE)</span>
+            <button id="btnCopyBde">复制 Prompt</button>
+          </h3>
+          <pre id="bdePromptBox" class="prompt-box">尚未生成，请先运行 extract 与 export。</pre>
+        </div>
+
+        <div class="panel">
+          <h3>第 2 层 · 混合 RAG 情景记忆卡片（带 eventDate 与逐字 evidence）</h3>
+          <div id="cardsList">尚未抽取。</div>
+        </div>
+
+        <div class="panel">
+          <h3>
+            <span>第 3 层 · 防泄漏评测集预览</span>
+            <select id="evalKind">
+              <option value="train_eval">train 练习集</option>
+              <option value="holdout_eval">holdout 盲测集</option>
+            </select>
+          </h3>
+          <div id="evalList">尚未抽取。</div>
+        </div>
+      </section>
+
+      <!-- View 4: Persona YAML -->
+      <section id="view-config" class="view">
+        <div class="panel">
+          <h3>
+            <span>当前人物本地配方 (personas/&lt;id&gt;/persona.yaml · 已 git-ignore)</span>
+            <button class="primary" id="btnSaveYaml">保存并校验 YAML</button>
+          </h3>
+          <textarea id="yamlEditor" class="yaml-editor" spellcheck="false"></textarea>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal-backdrop">
+    <div class="modal">
+      <h3>DeepSeek / OpenAI 兼容 API 设置（仅存本地 .env）</h3>
+      <div class="field">
+        <label>DEEPSEEK_API_KEY（留空则保持原值）</label>
+        <input id="inpApiKey" type="password" placeholder="sk-..." />
+      </div>
+      <div class="field">
+        <label>Base URL</label>
+        <input id="inpBaseUrl" type="text" value="https://api.deepseek.com/v1" />
+      </div>
+      <div class="field">
+        <label>Model</label>
+        <input id="inpModel" type="text" value="deepseek-chat" />
+      </div>
+      <div class="modal-footer">
+        <button id="btnCloseSettings">取消</button>
+        <button class="primary" id="btnSaveSettings">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let currentPersona = "";
+    let pollTimer = null;
+
+    function toast(msg) {
+      const el = $("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      setTimeout(() => el.classList.remove("show"), 2600);
+    }
+
+    function escapeHtml(s) {
+      return String(s ?? "")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;");
+    }
+
+    async function api(url, opts = {}) {
+      const res = await fetch(url, {
+        headers: { "Content-Type": "application/json" },
+        ...opts,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    async function loadSettings() {
+      const s = await api("/api/settings");
+      $("apiDot").className = s.has_api_key ? "dot ok" : "dot";
+      $("inpBaseUrl").value = s.base_url || "https://api.deepseek.com/v1";
+      $("inpModel").value = s.model || "deepseek-chat";
+      $("inpApiKey").placeholder = s.has_api_key ? `已配置 (${s.api_key_masked})` : "sk-...";
+    }
+
+    async function loadPersonas(selectId) {
+      const { personas } = await api("/api/personas");
+      const sel = $("personaSelect");
+      sel.innerHTML = "";
+      if (!personas.length) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "暂无人物（请点击新建）";
+        sel.appendChild(opt);
+        currentPersona = "";
+        return;
+      }
+      personas.forEach((p) => {
+        const opt = document.createElement("option");
+        opt.value = p;
+        opt.textContent = p;
+        sel.appendChild(opt);
+      });
+      currentPersona = selectId && personas.includes(selectId) ? selectId : personas[0];
+      sel.value = currentPersona;
+      await refreshAll();
+    }
+
+    async function refreshAll() {
+      if (!currentPersona) return;
+      const ov = await api(`/api/overview?persona=${encodeURIComponent(currentPersona)}`);
+      $("statRaw").textContent = ov.counts.raw.toLocaleString();
+      $("statCleaned").textContent = ov.counts.cleaned.toLocaleString();
+      $("statMicro").textContent = ov.counts.micro_reactions.toLocaleString();
+      $("statCards").textContent = ov.counts.memory_cards.toLocaleString();
+      $("statSplits").textContent = ov.split_summary
+        ? `mem ${ov.split_summary.memory_pool} / train ${ov.split_summary.train_pool} / holdout ${ov.split_summary.holdout_pool}`
+        : "尚未切分";
+      $("statEval").textContent = `train ${ov.counts.train_eval} / holdout ${ov.counts.holdout_eval}`;
+
+      // Micro reactions summary
+      if (ov.micro_summary) {
+        const phrases = (ov.micro_summary.top_phrases || [])
+          .slice(0, 14)
+          .map(([w, c]) => `<span class="tag blue">${escapeHtml(w)} (${c})</span>`)
+          .join("");
+        const emojis = (ov.micro_summary.top_emojis_and_symbols || [])
+          .slice(0, 10)
+          .map(([w, c]) => `<span class="tag amber">${escapeHtml(w)} (${c})</span>`)
+          .join("");
+        $("microTags").innerHTML = `
+          <div style="margin-bottom:8px;font-size:12px;color:var(--muted)">
+            共 ${ov.micro_summary.total_micro_reactions} 条（带上下文可测 ${ov.micro_summary.with_context_for_eval} 条 / 风格统计 ${ov.micro_summary.without_context_for_style} 条）
+          </div>
+          <div style="margin-bottom:6px">${phrases}</div>
+          <div>${emojis}</div>
+        `;
+      } else {
+        $("microTags").textContent = "暂无统计，请先运行 clean。";
+      }
+
+      await Promise.all([loadCorpus(), loadAssets(), loadYaml()]);
+    }
+
+    async function loadCorpus() {
+      if (!currentPersona) return;
+      const kind = $("corpusKind").value;
+      const q = $("corpusQuery").value;
+      const { items } = await api(
+        `/api/records?persona=${encodeURIComponent(currentPersona)}&kind=${encodeURIComponent(kind)}&q=${encodeURIComponent(q)}&limit=30`
+      );
+      if (!items.length) {
+        $("corpusList").innerHTML = `<div style="color:var(--muted);font-size:13px">暂无记录</div>`;
+        return;
+      }
+      $("corpusList").innerHTML = items
+        .map(
+          (it) => `
+        <div class="record-item">
+          <div class="record-meta">
+            <span class="tag blue">${escapeHtml(it.event_date || "无日期")}</span>
+            <span>来源: ${escapeHtml(it.source_id || "")}</span>
+            <span>分组: ${escapeHtml(it.event_group || "")}</span>
+            ${it.word_count != null ? `<span>${it.word_count} 词</span>` : ""}
+          </div>
+          <div class="record-text">${escapeHtml(it.text || "")}</div>
+        </div>`
+        )
+        .join("");
+    }
+
+    async function loadAssets() {
+      if (!currentPersona) return;
+      const bde = await api(`/api/bde-prompt?persona=${encodeURIComponent(currentPersona)}`);
+      $("bdePromptBox").textContent = bde.exists ? bde.content : "尚未生成，请先运行 extract 与 export。";
+
+      const cardsRes = await api(`/api/records?persona=${encodeURIComponent(currentPersona)}&kind=cards&limit=40`);
+      if (!cardsRes.items.length) {
+        $("cardsList").innerHTML = `<div style="color:var(--muted);font-size:13px">尚未抽取情景记忆卡片。</div>`;
+      } else {
+        $("cardsList").innerHTML = cardsRes.items
+          .map(
+            (c) => `
+          <div class="record-item">
+            <div class="record-meta">
+              <span class="tag green">${escapeHtml(c.event_date)}</span>
+              ${(c.topic || []).map((t) => `<span class="tag blue">${escapeHtml(t)}</span>`).join("")}
+              <span>出处: ${escapeHtml(c.source)}</span>
+            </div>
+            <div style="font-size:13.5px;font-weight:500">${escapeHtml(c.stance_summary)}</div>
+            <div class="evidence-quote">“${escapeHtml(c.evidence)}”</div>
+          </div>`
+          )
+          .join("");
+      }
+
+      const evalKind = $("evalKind").value;
+      const evalRes = await api(`/api/records?persona=${encodeURIComponent(currentPersona)}&kind=${evalKind}&limit=40`);
+      if (!evalRes.items.length) {
+        $("evalList").innerHTML = `<div style="color:var(--muted);font-size:13px">尚未抽取评测题。</div>`;
+      } else {
+        $("evalList").innerHTML = evalRes.items
+          .map(
+            (it) => `
+          <div class="record-item">
+            <div class="record-meta">
+              <span class="tag ${it.is_boundary_negative ? "amber" : "blue"}">
+                ${it.is_boundary_negative ? "知识边界拒答负样本" : "真实问答"}
+              </span>
+              <span>日期: ${escapeHtml(it.event_date || "N/A")}</span>
+              <span>维度: ${escapeHtml((it.rubric_focus || []).join(", "))}</span>
+            </div>
+            <div style="font-weight:600;margin-bottom:6px">Q: ${escapeHtml(it.question)}</div>
+            <div style="font-size:13px;color:#374151">A (真实立场): ${escapeHtml(it.ground_truth)}</div>
+          </div>`
+          )
+          .join("");
+      }
+    }
+
+    async function loadYaml() {
+      if (!currentPersona) return;
+      try {
+        const res = await api(`/api/persona-yaml?persona=${encodeURIComponent(currentPersona)}`);
+        $("yamlEditor").value = res.yaml;
+      } catch (e) {
+        $("yamlEditor").value = "";
+      }
+    }
+
+    async function pollTask() {
+      const t = await api("/api/task");
+      const box = $("logBox");
+      if (t.logs && t.logs.length) {
+        box.textContent = t.logs.join("\n");
+        box.scrollTop = box.scrollHeight;
+      }
+      const badge = $("taskStatusBadge");
+      badge.textContent = t.running ? `运行中: ${t.action}` : t.status === "done" ? "已完成" : t.status === "error" ? "出错" : "空闲";
+      badge.className = "tag " + (t.running ? "blue" : t.status === "done" ? "green" : t.status === "error" ? "amber" : "");
+      document.querySelectorAll(".run-btn").forEach((b) => (b.disabled = t.running));
+
+      if (!t.running && pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+        await refreshAll();
+        toast(t.status === "done" ? "任务执行完成" : "任务执行出错，请看日志");
+      }
+    }
+
+    async function triggerRun(action) {
+      if (!currentPersona) return toast("请先选择或新建人物");
+      const payload = { action, persona: currentPersona };
+      if (action === "extract") {
+        payload.stage = $("extractStage").value;
+        payload.max_docs = $("extractMaxDocs").value || null;
+        payload.max_chunks = $("extractMaxChunks").value || null;
+      } else if (action === "export") {
+        payload.dsh_memories_dir = $("exportDshDir").value.trim();
+      }
+      try {
+        await api("/api/run", { method: "POST", body: JSON.stringify(payload) });
+        if (!pollTimer) pollTimer = setInterval(pollTask, 1000);
+        await pollTask();
+      } catch (e) {
+        toast(e.message);
+      }
+    }
+
+    // Event bindings
+    document.querySelectorAll(".nav-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".nav-btn").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
+        btn.classList.add("active");
+        $(`view-${btn.dataset.view}`).classList.add("active");
+      });
+    });
+
+    document.querySelectorAll(".run-btn").forEach((btn) => {
+      btn.addEventListener("click", () => triggerRun(btn.dataset.action));
+    });
+
+    $("personaSelect").addEventListener("change", (e) => {
+      currentPersona = e.target.value;
+      refreshAll();
+    });
+    $("btnRefresh").addEventListener("click", refreshAll);
+    $("btnSearchCorpus").addEventListener("click", loadCorpus);
+    $("corpusKind").addEventListener("change", loadCorpus);
+    $("evalKind").addEventListener("change", loadAssets);
+
+    $("btnCopyBde").addEventListener("click", async () => {
+      await navigator.clipboard.writeText($("bdePromptBox").textContent);
+      toast("已复制 BDE System Prompt");
+    });
+
+    $("btnSaveYaml").addEventListener("click", async () => {
+      try {
+        await api("/api/persona-yaml", {
+          method: "POST",
+          body: JSON.stringify({ persona: currentPersona, yaml: $("yamlEditor").value }),
+        });
+        toast("YAML 保存并校验通过");
+      } catch (e) {
+        toast(e.message);
+      }
+    });
+
+    $("btnNewPersona").addEventListener("click", async () => {
+      const pid = prompt("输入新人物英文 ID（小写字母/数字/短横线，如 steve-jobs）：");
+      if (!pid) return;
+      try {
+        const res = await api("/api/personas/create", {
+          method: "POST",
+          body: JSON.stringify({ persona_id: pid.trim() }),
+        });
+        toast(`已创建人物 ${res.created}`);
+        await loadPersonas(res.created);
+      } catch (e) {
+        toast(e.message);
+      }
+    });
+
+    $("btnSettings").addEventListener("click", () => $("settingsModal").classList.add("open"));
+    $("btnCloseSettings").addEventListener("click", () => $("settingsModal").classList.remove("open"));
+    $("btnSaveSettings").addEventListener("click", async () => {
+      try {
+        await api("/api/settings", {
+          method: "POST",
+          body: JSON.stringify({
+            api_key: $("inpApiKey").value,
+            base_url: $("inpBaseUrl").value,
+            model: $("inpModel").value,
+          }),
+        });
+        $("inpApiKey").value = "";
+        $("settingsModal").classList.remove("open");
+        await loadSettings();
+        toast("API 配置已保存到本地 .env");
+      } catch (e) {
+        toast(e.message);
+      }
+    });
+
+    (async () => {
+      await loadSettings();
+      await loadPersonas();
+      await pollTask();
+    })();
+  </script>
+</body>
+</html>

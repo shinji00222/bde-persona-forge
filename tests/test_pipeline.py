@@ -1,0 +1,325 @@
+from pathlib import Path
+
+from bde_persona_forge.config import CleaningConfig, PersonaConfig, SplittingConfig
+from bde_persona_forge.pipeline.clean import clean_records, normalize_event_date
+from bde_persona_forge.pipeline.export import run_export_pipeline
+from bde_persona_forge.pipeline.extract import run_extract_pipeline
+from bde_persona_forge.pipeline.split import split_by_event_group
+from bde_persona_forge.pipeline.validate import check_split_leakage, verify_verbatim_evidence
+from bde_persona_forge.schemas import CleanedRecord, EpisodicMemoryCard, RawRecord
+
+
+def test_normalize_event_date():
+    assert normalize_event_date("2024-11-09T12:34:56Z") == "2024-11-09"
+    assert normalize_event_date("Wed Oct 10 20:19:24 +0000 2018") == "2018-10-10"
+    assert normalize_event_date("Nov 2023") == "2023-11"
+    assert normalize_event_date("2021") == "2021"
+    assert normalize_event_date("") is None
+
+
+def test_clean_filters_noise_and_deduplicates():
+    cfg = CleaningConfig(min_words_social=8, min_words_interview=10)
+    raw = [
+        RawRecord(
+            record_id="t1",
+            persona_id="demo",
+            source_id="tweets",
+            source_type="tweets_json",
+            content_kind="social",
+            event_group="tweets:2024-01",
+            event_date="2024-01-05",
+            text="RT @someone: This retweet should be dropped immediately by rules.",
+            is_retweet=True,
+        ),
+        RawRecord(
+            record_id="t2",
+            persona_id="demo",
+            source_id="tweets",
+            source_type="tweets_json",
+            content_kind="social",
+            event_group="tweets:2024-01",
+            event_date="2024-01-05",
+            text="@someone True!",
+            is_reply=True,
+            has_reply_context=False,
+        ),
+        RawRecord(
+            record_id="t3",
+            persona_id="demo",
+            source_id="tweets",
+            source_type="tweets_json",
+            content_kind="social",
+            event_group="tweets:2024-01",
+            event_date="2024-01-05",
+            text="First principles engineering means boiling things down to fundamental physics truths https://t.co/abc",
+        ),
+        RawRecord(
+            record_id="t4",
+            persona_id="demo",
+            source_id="tweets",
+            source_type="tweets_json",
+            content_kind="social",
+            event_group="tweets:2024-01",
+            event_date="2024-01-06",
+            text="First principles engineering means boiling things down to fundamental physics truths",
+        ),
+    ]
+    cleaned, micro, stats = clean_records(raw, cfg)
+    assert len(cleaned) == 1
+    assert len(micro) == 1
+    assert micro[0].text == "@someone True!"
+    assert stats["dropped_retweet"] == 1
+    assert stats["routed_micro_reaction"] == 1
+    assert stats["dropped_exact_dup"] == 1
+    assert "https://" not in cleaned[0].text
+
+
+def test_leakage_free_split_and_verbatim_gate():
+    cfg = CleaningConfig(min_words_interview=5)
+    raw = [
+        RawRecord(
+            record_id=f"ep{i}-seg{j}",
+            persona_id="demo",
+            source_id="pod",
+            source_type="hf_podcast",
+            content_kind="interview",
+            event_group=f"pod:ep{i}",
+            event_date=f"202{i}-05-01",
+            text=f"Unique discussion segment {j} from episode {i} about physics and rockets and manufacturing scale.",
+        )
+        for i in range(1, 5)
+        for j in range(2)
+    ]
+    cleaned, _, _ = clean_records(raw, cfg)
+    buckets = split_by_event_group(cleaned, SplittingConfig(prefer_recent_for_holdout=True))
+
+    # Most recent episode (ep4) should go to holdout
+    assert all(r.event_group == "pod:ep4" for r in buckets["holdout_pool"])
+    assert check_split_leakage(buckets["memory_pool"], buckets["train_pool"], buckets["holdout_pool"]) == []
+
+    card_ok = EpisodicMemoryCard(
+        id="c1",
+        persona_id="demo",
+        event_date="2021-05-01",
+        topic=["rockets"],
+        stance_summary="Focuses on physics and manufacturing.",
+        evidence="about physics and rockets and manufacturing scale.",
+        source="pod:ep1",
+        event_group="pod:ep1",
+    )
+    card_hallucinated = card_ok.model_copy(
+        update={"evidence": "I completely invented this quote that never appeared anywhere."}
+    )
+    source_texts = [r.text for r in buckets["memory_pool"]]
+    assert verify_verbatim_evidence(card_ok, source_texts) is True
+    assert verify_verbatim_evidence(card_hallucinated, source_texts) is False
+
+
+class _MockLLM:
+    def chat_json(self, system_prompt: str, user_prompt: str, *, temperature: float = 0.2):
+        if "episodic memory cards" in system_prompt:
+            return {
+                "cards": [
+                    {
+                        "topic": ["engineering", "physics"],
+                        "stance_summary": "Breaks problems down to physics limits.",
+                        "evidence": "boil things down to the most fundamental truths of physics",
+                        "event_date": "2023-11-09",
+                    },
+                    {
+                        "topic": ["hallucination"],
+                        "stance_summary": "Fake card that should be blocked by verbatim gate.",
+                        "evidence": "this fabricated quote does not exist in source text at all",
+                        "event_date": "2023-11-09",
+                    },
+                ]
+            }
+        if "BDE three-part structure" in system_prompt:
+            return {
+                "background": ["Engineer focused on physics-based manufacturing."],
+                "knowledge_boundaries": ["Does not follow luxury fashion trends."],
+                "decision_procedure": ["Start from first principles and physical limits."],
+                "evaluation_criteria": ["Reject bureaucratic process over physical reality."],
+            }
+        if "boundary-negative" in system_prompt:
+            return {
+                "items": [
+                    {
+                        "question": "What do you think of Paris Fashion Week 2025 haute couture?",
+                        "ground_truth": "Admit lack of interest/expertise without fabricating details.",
+                    }
+                ]
+            }
+        return {
+            "items": [
+                {
+                    "question": "How do you approach difficult engineering cost problems?",
+                    "ground_truth": "Break the problem down to raw material physics limits.",
+                    "rubric_focus": ["decision", "evaluation"],
+                }
+            ]
+        }
+
+
+def test_extract_and_export_with_mock_llm(tmp_path: Path):
+    persona = PersonaConfig(persona_id="demo", display_name="Demo Person")
+    splits_dir = tmp_path / "03-splits"
+    splits_dir.mkdir(parents=True)
+
+    mem_doc = CleanedRecord(
+        doc_id="m1",
+        persona_id="demo",
+        source_id="pod",
+        content_kind="interview",
+        event_group="pod:ep1",
+        event_date="2023-11-09",
+        title="Demo Podcast #1",
+        text="You have to boil things down to the most fundamental truths of physics and reason up from there.",
+        word_count=17,
+    )
+    train_doc = mem_doc.model_copy(update={"doc_id": "t1", "event_group": "pod:ep2", "event_date": "2024-01-10"})
+    holdout_doc = mem_doc.model_copy(update={"doc_id": "h1", "event_group": "pod:ep3", "event_date": "2024-08-15"})
+
+    (splits_dir / "memory_pool.jsonl").write_text(mem_doc.model_dump_json() + "\n", encoding="utf-8")
+    (splits_dir / "train_pool.jsonl").write_text(train_doc.model_dump_json() + "\n", encoding="utf-8")
+    (splits_dir / "holdout_pool.jsonl").write_text(holdout_doc.model_dump_json() + "\n", encoding="utf-8")
+
+    report = run_extract_pipeline(tmp_path, persona, _MockLLM(), stage="all")
+    assert report["memories"]["accepted_cards"] == 1
+    assert report["memories"]["rejected_hallucinated_evidence"] == 1
+    assert report["bde"]["knowledge_boundaries"] == 1
+    assert report["eval"]["train_items"] == 2
+    assert report["eval"]["holdout_items"] == 2
+
+    dsh_target = tmp_path / "dsh-memories"
+    export_summary = run_export_pipeline(tmp_path, persona, dsh_memories_dir=dsh_target)
+    assert export_summary["bde_exported"] is True
+    assert export_summary["memory_cards_exported"] == 1
+    assert (tmp_path / "05-exports" / "system_prompt_bde.md").exists()
+    assert len(list(dsh_target.glob("*.md"))) == 1
+    md_text = next(dsh_target.glob("*.md")).read_text(encoding="utf-8")
+    assert 'eventDate: "2023-11-09"' in md_text
+    assert "boil things down to the most fundamental truths of physics" in md_text
+
+
+def test_web_ui_server_endpoints(tmp_path: Path):
+    import threading
+    import httpx
+    from bde_persona_forge.web.server import create_server
+
+    tpl_dir = tmp_path / "personas" / "_template"
+    tpl_dir.mkdir(parents=True)
+    (tpl_dir / "persona.yaml").write_text("persona_id: example-person\ndisplay_name: Example\n", encoding="utf-8")
+
+    server = create_server(tmp_path, host="127.0.0.1", port=0)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        r_html = httpx.get(f"{base}/")
+        assert r_html.status_code == 200
+        assert "BDE Persona Forge" in r_html.text
+
+        r_create = httpx.post(f"{base}/api/personas/create", json={"persona_id": "test-twin"})
+        assert r_create.status_code == 200
+        assert r_create.json()["created"] == "test-twin"
+
+        r_list = httpx.get(f"{base}/api/personas")
+        assert r_list.json()["personas"] == ["test-twin"]
+
+        r_ov = httpx.get(f"{base}/api/overview", params={"persona": "test-twin"})
+        assert r_ov.status_code == 200
+        assert r_ov.json()["counts"]["cleaned"] == 0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_podcast_speaker_filter_and_third_person_rejection():
+    from bde_persona_forge.adapters.hf_podcast import _matches_source_filters
+    from bde_persona_forge.pipeline.extract import _is_third_person_question
+
+    row_self = {"Title": "Elon Musk: Neuralink and the Future of Humanity | Lex Fridman Podcast #438"}
+    row_third = {"Title": "Tim Urban: Elon Musk, Neuralink, AI, Aliens, and the Future of Humanity | Lex Fridman Podcast #264"}
+    row_recap = {"Title": "Elon Musk recap | Live Q&A with Lex Fridman"}
+
+    assert _matches_source_filters(row_self, ["Title"], [], ["^Elon Musk:"], ["recap"]) is True
+    assert _matches_source_filters(row_third, ["Title"], [], ["^Elon Musk:"], ["recap"]) is False
+    assert _matches_source_filters(row_recap, ["Title"], [], ["^Elon Musk:"], ["recap"]) is False
+
+    persona = PersonaConfig(persona_id="elon-musk", display_name="Elon Musk", aliases=["Elon", "Musk"])
+    assert _is_third_person_question("What does Elon Musk think about Mars?", persona) is True
+    assert _is_third_person_question("What is your realistic timeline for Mars, and why?", persona) is False
+
+
+def test_native_language_bde_and_memory_headings():
+    from bde_persona_forge.pipeline.export import render_bde_system_prompt, render_memory_markdown
+    from bde_persona_forge.schemas import BDECore
+
+    bde = BDECore(
+        persona_id="demo",
+        background=["Engineer."],
+        knowledge_boundaries=["Fashion."],
+        decision_procedure=["First principles."],
+        evaluation_criteria=["Physics over bureaucracy."],
+    )
+    en_bde = render_bde_system_prompt(bde, "Elon Musk", "en")
+    assert "Native language: English" in en_bde
+    assert "## D · Decision Procedure" in en_bde
+    assert "常驻核心认知层" not in en_bde
+
+    zh_bde = render_bde_system_prompt(bde, "测试人物", "zh")
+    assert "母语：中文" in zh_bde
+    assert "## D · 决策与思考起手式" in zh_bde
+
+    card = EpisodicMemoryCard(
+        id="c1",
+        persona_id="demo",
+        event_date="2024-01-01",
+        topic=["AI"],
+        stance_summary="Test stance",
+        evidence="Exact quote",
+        source="Podcast",
+        event_group="pod:1",
+    )
+    assert "## Stance Summary" in render_memory_markdown(card, "en")
+    assert "## 立场摘要" in render_memory_markdown(card, "zh")
+
+
+def test_rfc822_tweet_event_group_normalizes_to_yyyy_mm(tmp_path: Path):
+    import json
+    from bde_persona_forge.adapters.tweets_json import fetch_tweets_json
+    from bde_persona_forge.config import CleaningConfig, SourceConfig
+    from bde_persona_forge.pipeline.clean import clean_records
+    from bde_persona_forge.schemas import RawRecord
+
+    tweet_file = tmp_path / "tweets.json"
+    tweet_file.write_text(json.dumps([
+        {
+            "id": "tw-1",
+            "createdAt": "Wed Oct 10 20:19:24 +0000 2018",
+            "fullText": "First principles engineering means breaking things down to physics and reasoning up from there across the whole rocket.",
+        }
+    ]), encoding="utf-8")
+
+    persona = PersonaConfig(persona_id="demo", display_name="Demo")
+    src = SourceConfig(id="musk-tweets", type="tweets_json", path=str(tweet_file))
+    raw_items = list(fetch_tweets_json(persona, src, tmp_path))
+    assert len(raw_items) == 1
+    assert raw_items[0].event_group == "musk-tweets:2018-10"
+
+    legacy_raw = RawRecord(
+        record_id="musk-tweets:tw-legacy",
+        persona_id="demo",
+        source_id="musk-tweets",
+        source_type="tweets_json",
+        content_kind="social",
+        event_group="musk-tweets:Wed Oct",
+        event_date="Wed Oct 10 20:19:24 +0000 2024",
+        text="We have to iterate fast on hardware and software together rather than outsourcing critical subsystems.",
+    )
+    cleaned, _, _ = clean_records([legacy_raw], CleaningConfig(min_words_social=5))
+    assert len(cleaned) == 1
+    assert cleaned[0].event_group == "musk-tweets:2024-10"
+    assert cleaned[0].event_date == "2024-10-10"
