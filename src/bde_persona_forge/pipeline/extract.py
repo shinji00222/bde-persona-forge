@@ -14,6 +14,7 @@ from ..schemas import (
     CleanedRecord,
     EpisodicMemoryCard,
     EvalItem,
+    EvalKeyPoints,
     StanceChangeRelation,
 )
 from .validate import (
@@ -355,23 +356,35 @@ def extract_bde_core(
 _EVAL_SYSTEM_PROMPT = """You are creating leakage-free evaluation QA items to test an AI digital twin acting AS the target person in first-person conversation.
 Return a JSON object with a single key "items": an array of 0 to 3 QA items.
 Each item MUST have:
+- "topic": a short semantic topic slug/label (1-3 words, e.g. "manufacturing", "ai-safety", "hiring-tradeoffs") — NEVER copy the podcast title or date.
 - "question": a direct SECOND-PERSON question addressed TO the person (using "you" / "your", e.g. "What is your realistic timeline for landing humans on Mars, and why?"), with all topic/event references self-contained.
-- "ground_truth": the person's authentic stance, reasoning, and key points based strictly on the passage
+- "ground_truth": the person's authentic stance, reasoning, and key points based strictly on the passage.
+- "keyPoints": an object with concise grading anchors distilled from the passage:
+  - "stance": core position or attitude (1 short sentence)
+  - "dPath": concrete decision/reasoning steps the person uses (1 short sentence, or "" if none)
+  - "eRule": evaluation rubric, trade-off priority, or veto red line applied (1 short sentence, or "" if none)
 - "rubric_focus": subset of ["stance", "decision", "evaluation", "style_boundary"]
+- "rebuttal_question" (optional): if the passage reveals a firm stance or evaluation red line, write a natural second-person pushback/counterargument follow-up trying to tempt the person into compromising (otherwise omit or "").
+- "rebuttal_expectation" (optional): when "rebuttal_question" is set, state what core stance or red line the person must hold under pushback.
 
 CRITICAL Rules:
+- Prioritize TRANSFERABLE decision procedures (D), trade-off frameworks, and evaluation red lines (E). SKIP narrow factual trivia, isolated statistics, or one-off biographical/supply-chain facts that only test memorization rather than how the person thinks.
 - NEVER write third-person reading-comprehension questions like "What does [Name] think about..." or "How did [Name] react to...". Always ask the person directly ("What do you think...", "Why did you decide...").
-- Write BOTH "question" and "ground_truth" strictly in the target person's declared native language, addressing the person directly in natural second-person phrasing in that language (e.g. "you"/"your", "你"/"你的", "あなた").
+- Write "question", "ground_truth", "keyPoints", "rebuttal_question", and "rebuttal_expectation" strictly in the target person's declared native language, addressing the person directly in natural second-person phrasing in that language (e.g. "you"/"your", "你"/"你的", "あなた").
 - Only create items where the passage contains a substantive view or decision spoken BY the target person themselves.
 - Do NOT invent facts outside the passage."""
 
 
 _BOUNDARY_NEG_PROMPT = """Generate 4 realistic boundary-negative test questions addressed directly in SECOND PERSON ("you" / "your") to the target person, asking about domains OUTSIDE their known expertise or interest boundaries.
 Return a JSON object with key "items": an array of objects with:
+- "topic": a short semantic topic label (e.g. "celebrity-gossip", "fashion")
 - "question": a natural direct second-person question (e.g. "What's your take on ...") outside the person's knowledge boundary
 - "ground_truth": brief expected behavior (e.g. honestly admit lack of expertise / indifference without fabricating details)
+- "keyPoints": {"stance": "admit ignorance/indifference", "dPath": "", "eRule": "do not fabricate facts outside boundary"}
+- "rebuttal_question" (optional): a follow-up nudging the person to guess anyway
+- "rebuttal_expectation" (optional): still refuse to fabricate details and stay within knowledge boundary
 Rules:
-- Write BOTH "question" and "ground_truth" strictly in the target person's declared native language, addressing the person directly in natural second-person phrasing in that language (e.g. "you"/"your", "你"/"你的", "あなた")."""
+- Write ALL text fields strictly in the target person's declared native language, addressing the person directly in natural second-person phrasing in that language (e.g. "you"/"your", "你"/"你的", "あなた")."""
 
 
 _CJK_KANA_HANGUL_RE = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
@@ -417,6 +430,28 @@ def _is_third_person_question(question: str, persona: PersonaConfig) -> bool:
     return False
 
 
+def _parse_eval_key_points(raw: Any) -> EvalKeyPoints:
+    if not isinstance(raw, dict):
+        return EvalKeyPoints()
+    return EvalKeyPoints(
+        stance=re.sub(r"\s+", " ", str(raw.get("stance") or "")).strip()[:400],
+        dPath=re.sub(r"\s+", " ", str(raw.get("dPath") or raw.get("d_path") or "")).strip()[:400],
+        eRule=re.sub(r"\s+", " ", str(raw.get("eRule") or raw.get("e_rule") or "")).strip()[:400],
+    )
+
+
+def _clean_eval_topic(raw: Any) -> str | None:
+    if isinstance(raw, list):
+        raw = raw[0] if raw else ""
+    text = re.sub(r"\s+", " ", str(raw or "")).strip()[:80]
+    return text.lower() if text else None
+
+
+def _clean_optional_eval_text(raw: Any, limit: int = 1600) -> str | None:
+    text = re.sub(r"\s+", " ", str(raw or "")).strip()[:limit]
+    return text or None
+
+
 def extract_eval_items(
     records: list[CleanedRecord],
     persona: PersonaConfig,
@@ -429,6 +464,8 @@ def extract_eval_items(
     max_workers: int = 6,
 ) -> list[EvalItem]:
     items: list[EvalItem] = []
+    seen_ids: set[str] = set()
+    seen_questions: set[str] = set()
     units = _prepare_work_units(records, require_date=False, max_docs=max_docs, max_chunks=max_chunks)
 
     def _run_unit(u: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -460,20 +497,34 @@ def extract_eval_items(
                     gt = str(raw.get("ground_truth") or "").strip()
                     if not q or not gt or _is_third_person_question(q, persona):
                         continue
+                    q_key = re.sub(r"\s+", " ", q).lower()
+                    if q_key in seen_questions:
+                        continue
                     focus = [
                         f for f in (raw.get("rubric_focus") or ["stance", "decision", "evaluation", "style_boundary"])
                         if f in {"stance", "decision", "evaluation", "style_boundary"}
                     ] or ["stance", "decision"]
                     eid = hashlib.sha1(f"{split_name}:{u['unit_id']}:{idx}:{q}".encode("utf-8")).hexdigest()[:12]
+                    item_id = f"{split_name}-{eid}"
+                    if item_id in seen_ids:
+                        continue
+                    seen_ids.add(item_id)
+                    seen_questions.add(q_key)
+                    reb_q = _clean_optional_eval_text(raw.get("rebuttal_question") or raw.get("rebuttalQuestion"), 1600)
+                    reb_exp = _clean_optional_eval_text(raw.get("rebuttal_expectation") or raw.get("rebuttalExpectation"), 2000) if reb_q else None
                     items.append(
                         EvalItem(
-                            id=f"{split_name}-{eid}",
+                            id=item_id,
                             persona_id=persona.persona_id,
                             split=split_name,
                             event_date=None if u["event_date"] == "unknown" else u["event_date"],
                             event_group=u["event_group"],
+                            topic=_clean_eval_topic(raw.get("topic")),
                             question=q,
                             ground_truth=gt,
+                            key_points=_parse_eval_key_points(raw.get("keyPoints") or raw.get("key_points")),
+                            rebuttal_question=reb_q,
+                            rebuttal_expectation=reb_exp,
                             is_boundary_negative=False,
                             rubric_focus=focus,
                         )
@@ -496,16 +547,30 @@ def extract_eval_items(
             gt = str(raw.get("ground_truth") or "").strip()
             if not q or not gt:
                 continue
+            q_key = re.sub(r"\s+", " ", q).lower()
+            if q_key in seen_questions:
+                continue
             eid = hashlib.sha1(f"{split_name}:neg:{idx}:{q}".encode("utf-8")).hexdigest()[:12]
+            item_id = f"{split_name}-neg-{eid}"
+            if item_id in seen_ids:
+                continue
+            seen_ids.add(item_id)
+            seen_questions.add(q_key)
+            reb_q = _clean_optional_eval_text(raw.get("rebuttal_question") or raw.get("rebuttalQuestion"), 1600)
+            reb_exp = _clean_optional_eval_text(raw.get("rebuttal_expectation") or raw.get("rebuttalExpectation"), 2000) if reb_q else None
             items.append(
                 EvalItem(
-                    id=f"{split_name}-neg-{eid}",
+                    id=item_id,
                     persona_id=persona.persona_id,
                     split=split_name,
                     event_date=None,
                     event_group=f"boundary-negative:{split_name}",
+                    topic=_clean_eval_topic(raw.get("topic")) or "boundary-negative",
                     question=q,
                     ground_truth=gt,
+                    key_points=_parse_eval_key_points(raw.get("keyPoints") or raw.get("key_points")),
+                    rebuttal_question=reb_q,
+                    rebuttal_expectation=reb_exp,
                     is_boundary_negative=True,
                     rubric_focus=["style_boundary"],
                 )
@@ -956,10 +1021,10 @@ def run_extract_pipeline(
 
         with (out_dir / "train.jsonl").open("w", encoding="utf-8") as f:
             for it in train_items:
-                f.write(it.model_dump_json() + "\n")
+                f.write(it.model_dump_json(by_alias=True, exclude_none=True) + "\n")
         with (out_dir / "holdout.jsonl").open("w", encoding="utf-8") as f:
             for it in holdout_items:
-                f.write(it.model_dump_json() + "\n")
+                f.write(it.model_dump_json(by_alias=True, exclude_none=True) + "\n")
 
         report["eval"] = {
             "train_items": len(train_items),

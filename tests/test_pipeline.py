@@ -1332,3 +1332,64 @@ def test_stance_change_train_holdout_isolation_and_stale_cleanup(tmp_path: Path)
     assert export_summary["stance_changes_exported"] == 0
     assert not (exports_mem / "stance-changes.json").exists()
     assert not (dsh_dir / "stance-changes.json").exists()
+
+
+def test_eval_extraction_emits_topic_keypoints_rebuttal_and_deduplicates(tmp_path: Path):
+    import json
+
+    persona = PersonaConfig(persona_id="demo", display_name="Demo Person")
+    splits_dir = tmp_path / "03-splits"
+    splits_dir.mkdir(parents=True)
+
+    rec = CleanedRecord(
+        doc_id="h1",
+        persona_id="demo",
+        source_id="pod",
+        content_kind="interview",
+        event_group="pod:ep9",
+        event_date="2025-05-10",
+        title="Demo Podcast #9",
+        text="We always cut unnecessary steps first, then automate only what survives. Never outsource core reliability.",
+        word_count=16,
+    )
+    (splits_dir / "train_pool.jsonl").write_text(rec.model_dump_json() + "\n", encoding="utf-8")
+    (splits_dir / "holdout_pool.jsonl").write_text(rec.model_dump_json() + "\n", encoding="utf-8")
+
+    class _RichEvalLLM:
+        def chat_json(self, system_prompt: str, user_prompt: str, *, temperature: float = 0.2):
+            assert "TRANSFERABLE decision procedures" in system_prompt
+            return {
+                "items": [
+                    {
+                        "topic": "Manufacturing-Process",
+                        "question": "How do you decide what to automate first?",
+                        "ground_truth": "Delete unnecessary steps first, simplify, then automate only what remains.",
+                        "keyPoints": {
+                            "stance": "Never automate before simplifying.",
+                            "dPath": "Question requirement -> delete step -> simplify -> automate last.",
+                            "eRule": "Automating a redundant step is an immediate waste.",
+                        },
+                        "rubric_focus": ["decision", "evaluation"],
+                        "rebuttal_question": "What if automation can ship faster this quarter?",
+                        "rebuttal_expectation": "Hold the delete-before-automate order despite short-term speed pressure.",
+                    },
+                    {
+                        "topic": "Manufacturing-Process",
+                        "question": "How do you decide   what to automate first?",
+                        "ground_truth": "Duplicate question should be dropped.",
+                        "rubric_focus": ["decision"],
+                    },
+                ]
+            }
+
+    report = run_extract_pipeline(tmp_path, persona, _RichEvalLLM(), stage="eval")
+    assert report["eval"]["holdout_items"] == 1
+    row = json.loads((tmp_path / "04-extracted" / "holdout.jsonl").read_text(encoding="utf-8").strip())
+    assert row["topic"] == "manufacturing-process"
+    assert row["keyPoints"] == {
+        "stance": "Never automate before simplifying.",
+        "dPath": "Question requirement -> delete step -> simplify -> automate last.",
+        "eRule": "Automating a redundant step is an immediate waste.",
+    }
+    assert row["rebuttal_question"] == "What if automation can ship faster this quarter?"
+    assert row["rebuttal_expectation"] == "Hold the delete-before-automate order despite short-term speed pressure."

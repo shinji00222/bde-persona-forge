@@ -231,16 +231,47 @@ class BDECore(BaseModel):
     )
 
 
+class EvalKeyPoints(BaseModel):
+    """Structured rubric anchors used by the four-dim twin evaluator."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    stance: str = ""
+    dPath: str = Field(default="", validation_alias=AliasChoices("dPath", "d_path"))
+    eRule: str = Field(default="", validation_alias=AliasChoices("eRule", "e_rule"))
+
+
 class EvalItem(BaseModel):
     """Layer 3: Leakage-free train/holdout QA item for gradient-free calibration loop."""
+
+    model_config = ConfigDict(populate_by_name=True)
 
     id: str
     persona_id: str
     split: Literal["train", "holdout"]
     event_date: str | None = None
     event_group: str
+    topic: str | None = Field(
+        default=None,
+        description="Short semantic topic label (e.g. 'ai-safety', 'manufacturing') independent of source title.",
+    )
     question: str
     ground_truth: str
+    key_points: EvalKeyPoints = Field(
+        default_factory=EvalKeyPoints,
+        serialization_alias="keyPoints",
+        validation_alias=AliasChoices("keyPoints", "key_points"),
+    )
+    rebuttal_question: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("rebuttal_question", "rebuttalQuestion"),
+        description="Optional round-2 pushback/temptation follow-up question to stress-test stance stability.",
+    )
+    rebuttal_expectation: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("rebuttal_expectation", "rebuttalExpectation"),
+        description="Optional expected bottom-line behavior under round-2 rebuttal.",
+    )
     is_boundary_negative: bool = Field(
         default=False,
         description="True if testing whether the twin properly admits ignorance outside its knowledge boundary.",
