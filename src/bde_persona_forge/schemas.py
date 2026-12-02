@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 
 SourceKind = Literal["hf_podcast", "hf_earnings", "tweets_json", "local_text"]
@@ -74,8 +75,35 @@ class MicroReactionRecord(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+def _normalize_optional_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    cleaned = re.sub(r"\s+", " ", str(value)).strip()
+    return cleaned or None
+
+
+def _normalize_optional_conditions(value: Any) -> list[str] | None:
+    if value is None:
+        return None
+    raw_items = [value] if isinstance(value, str) else list(value) if isinstance(value, (list, tuple)) else []
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        norm = _normalize_optional_text(item)
+        if not norm:
+            continue
+        key = norm.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(norm)
+    return cleaned or None
+
+
 class EpisodicMemoryCard(BaseModel):
     """Layer 2: Hybrid-RAG episodic memory card with mandatory eventDate and verbatim evidence."""
+
+    model_config = ConfigDict(populate_by_name=True)
 
     id: str
     persona_id: str
@@ -85,6 +113,91 @@ class EpisodicMemoryCard(BaseModel):
     evidence: str = Field(description="Exact verbatim quote from the persona, verified against cleaned source text.")
     source: str
     event_group: str
+    stance_question: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("stance_question", "stanceQuestion"),
+        description="Optional concrete question directly answered by this statement.",
+    )
+    stance_position: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("stance_position", "stancePosition"),
+        description="Optional concise stance/position expressed on stance_question.",
+    )
+    stance_conditions: list[str] | None = Field(
+        default=None,
+        validation_alias=AliasChoices("stance_conditions", "stanceConditions"),
+        description="Optional evidence-grounded applicability conditions; omitted when absent.",
+    )
+
+    @field_validator("stance_question", "stance_position", mode="before")
+    @classmethod
+    def _validate_optional_stance_text(cls, value: Any) -> str | None:
+        return _normalize_optional_text(value)
+
+    @field_validator("stance_conditions", mode="before")
+    @classmethod
+    def _validate_stance_conditions(cls, value: Any) -> list[str] | None:
+        return _normalize_optional_conditions(value)
+
+
+class StanceEvidenceQuote(BaseModel):
+    """Verbatim quote reference pointing back to an episodic memory card."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    card_id: str = Field(
+        serialization_alias="cardId",
+        validation_alias=AliasChoices("cardId", "card_id"),
+    )
+    quote: str
+
+    @field_validator("card_id", "quote", mode="before")
+    @classmethod
+    def _validate_non_empty_str(cls, value: Any) -> str:
+        cleaned = re.sub(r"\s+", " ", str(value or "")).strip()
+        if not cleaned:
+            raise ValueError("cardId and quote must be non-empty")
+        return cleaned
+
+
+class StanceChangeRelation(BaseModel):
+    """Evidence-verified stance change edge between an earlier and a later memory card."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    old_card_id: str = Field(
+        serialization_alias="oldCardId",
+        validation_alias=AliasChoices("oldCardId", "old_card_id"),
+    )
+    new_card_id: str = Field(
+        serialization_alias="newCardId",
+        validation_alias=AliasChoices("newCardId", "new_card_id"),
+    )
+    change_evidence: list[StanceEvidenceQuote] = Field(
+        min_length=1,
+        serialization_alias="changeEvidence",
+        validation_alias=AliasChoices("changeEvidence", "change_evidence"),
+    )
+    reason_evidence: list[StanceEvidenceQuote] | None = Field(
+        default=None,
+        serialization_alias="reasonEvidence",
+        validation_alias=AliasChoices("reasonEvidence", "reason_evidence"),
+    )
+
+    @field_validator("old_card_id", "new_card_id", mode="before")
+    @classmethod
+    def _validate_card_id(cls, value: Any) -> str:
+        cleaned = str(value or "").strip()
+        if not cleaned:
+            raise ValueError("card ID must be non-empty")
+        return cleaned
+
+    @field_validator("reason_evidence", mode="before")
+    @classmethod
+    def _validate_reason_evidence(cls, value: Any) -> list[Any] | None:
+        if not value:
+            return None
+        return list(value)
 
 
 class BDECore(BaseModel):

@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Any
 
 from ..config import PersonaConfig
-from ..schemas import BDECore, EpisodicMemoryCard
+from ..schemas import BDECore, CleanedRecord, EpisodicMemoryCard, StanceChangeRelation
+from .validate import validate_stance_change_relation
 
 
 def _is_zh(lang: str) -> bool:
@@ -329,16 +330,27 @@ def render_memory_markdown(card: EpisodicMemoryCard, native_language: str = "en"
     topics_yaml = ", ".join(json.dumps(t, ensure_ascii=False) for t in card.topic)
     stance_heading, evidence_heading = _MEMORY_HEADINGS[_resolve_template_locale(native_language)]
 
+    frontmatter_lines = [
+        "---",
+        f"id: {json.dumps(card.id, ensure_ascii=False)}",
+        f"personaId: {json.dumps(card.persona_id, ensure_ascii=False)}",
+        f"eventDate: {json.dumps(card.event_date, ensure_ascii=False)}",
+        f"topic: [{topics_yaml}]",
+        f"source: {json.dumps(card.source, ensure_ascii=False)}",
+        f"eventGroup: {json.dumps(card.event_group, ensure_ascii=False)}",
+    ]
+    if card.stance_question:
+        frontmatter_lines.append(f"stanceQuestion: {json.dumps(card.stance_question, ensure_ascii=False)}")
+    if card.stance_position:
+        frontmatter_lines.append(f"stancePosition: {json.dumps(card.stance_position, ensure_ascii=False)}")
+    if card.stance_conditions:
+        conds_yaml = ", ".join(json.dumps(c, ensure_ascii=False) for c in card.stance_conditions)
+        frontmatter_lines.append(f"stanceConditions: [{conds_yaml}]")
+    frontmatter_lines.append("---")
+
     return "\n".join(
         [
-            "---",
-            f"id: {json.dumps(card.id, ensure_ascii=False)}",
-            f"personaId: {json.dumps(card.persona_id, ensure_ascii=False)}",
-            f"eventDate: {json.dumps(card.event_date, ensure_ascii=False)}",
-            f"topic: [{topics_yaml}]",
-            f"source: {json.dumps(card.source, ensure_ascii=False)}",
-            f"eventGroup: {json.dumps(card.event_group, ensure_ascii=False)}",
-            "---",
+            *frontmatter_lines,
             "",
             stance_heading,
             card.stance_summary,
@@ -348,6 +360,60 @@ def render_memory_markdown(card: EpisodicMemoryCard, native_language: str = "en"
             "",
         ]
     )
+
+
+def _load_disallowed_event_groups(data_dir: Path) -> set[str]:
+    splits_dir = data_dir / "03-splits"
+    disallowed: set[str] = set()
+    for pool_name in ("train_pool.jsonl", "holdout_pool.jsonl"):
+        pool_path = splits_dir / pool_name
+        if not pool_path.exists():
+            continue
+        for line in pool_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            rec = CleanedRecord.model_validate_json(line)
+            disallowed.add(rec.event_group)
+    return disallowed
+
+
+def _load_valid_stance_changes(
+    changes_path: Path,
+    cards_by_id: dict[str, EpisodicMemoryCard],
+    *,
+    persona_id: str,
+    disallowed_event_groups: set[str],
+) -> list[StanceChangeRelation]:
+    if not changes_path.exists() or not cards_by_id:
+        return []
+    try:
+        raw = json.loads(changes_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(raw, list):
+        return []
+
+    valid: list[StanceChangeRelation] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    for item in raw:
+        try:
+            rel = StanceChangeRelation.model_validate(item)
+        except Exception:
+            continue
+        verified, _ = validate_stance_change_relation(
+            rel,
+            cards_by_id,
+            persona_id=persona_id,
+            disallowed_event_groups=disallowed_event_groups,
+        )
+        if verified is None:
+            continue
+        pair_key = (verified.old_card_id, verified.new_card_id)
+        if pair_key in seen_pairs:
+            continue
+        seen_pairs.add(pair_key)
+        valid.append(verified)
+    return valid
 
 
 def run_export_pipeline(
@@ -370,6 +436,7 @@ def run_export_pipeline(
         "native_language": persona.native_language,
         "bde_exported": False,
         "memory_cards_exported": 0,
+        "stance_changes_exported": 0,
         "eval_files_exported": [],
     }
 
@@ -392,6 +459,38 @@ def run_export_pipeline(
         summary["memory_cards_exported"] = len(cards)
         if dsh_memories_dir is not None:
             summary["synced_dsh_memories_dir"] = str(dsh_memories_dir)
+
+    disallowed_groups = _load_disallowed_event_groups(data_dir)
+    cards_by_id = {c.id: c for c in cards}
+    valid_changes = _load_valid_stance_changes(
+        extracted_dir / "stance-changes.json",
+        cards_by_id,
+        persona_id=persona.persona_id,
+        disallowed_event_groups=disallowed_groups,
+    )
+    exported_changes_path = memories_out / "stance-changes.json"
+    dsh_changes_path = (dsh_memories_dir / "stance-changes.json") if dsh_memories_dir is not None else None
+    if valid_changes:
+        payload_text = (
+            json.dumps(
+                [r.model_dump(by_alias=True, exclude_none=True) for r in valid_changes],
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n"
+        )
+        exported_changes_path.write_text(payload_text, encoding="utf-8")
+        summary["stance_changes_exported"] = len(valid_changes)
+        summary["stance_changes_file"] = str(exported_changes_path)
+        if dsh_changes_path is not None:
+            dsh_changes_path.parent.mkdir(parents=True, exist_ok=True)
+            dsh_changes_path.write_text(payload_text, encoding="utf-8")
+            summary["synced_dsh_stance_changes_file"] = str(dsh_changes_path)
+    else:
+        if exported_changes_path.exists():
+            exported_changes_path.unlink()
+        if dsh_changes_path is not None and dsh_changes_path.exists():
+            dsh_changes_path.unlink()
 
     bde_path = extracted_dir / "bde_core.json"
     if bde_path.exists():

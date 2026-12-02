@@ -688,3 +688,647 @@ def test_export_persona_json_style_examples_and_preserve_fields(tmp_path: Path):
     assert "styleExamples" not in fresh_meta
     assert fresh_meta["id"] == "demo"
     assert fresh_meta["displayName"] == "Demo"
+
+
+def test_legacy_memory_cards_load_and_export_compat(tmp_path: Path):
+    import json
+
+    persona = PersonaConfig(persona_id="demo", display_name="Demo", native_language="en")
+    extracted = tmp_path / "04-extracted"
+    extracted.mkdir(parents=True)
+    legacy_line = json.dumps(
+        {
+            "id": "demo-2020-01-aaaaaaaa",
+            "persona_id": "demo",
+            "event_date": "2020-01-15",
+            "topic": ["rockets", "reusability"],
+            "stance_summary": "Booster reuse lowers launch cost.",
+            "evidence": "Reusability is the critical breakthrough needed in rocketry.",
+            "source": "pod:ep1",
+            "event_group": "pod:ep1",
+        }
+    )
+    new_without_cond_line = json.dumps(
+        {
+            "id": "demo-2024-05-bbbbbbbb",
+            "persona_id": "demo",
+            "event_date": "2024-05-10",
+            "topic": ["AI"],
+            "stance_summary": "Supports third-party AI safety testing.",
+            "evidence": "Independent safety testing before release makes sense.",
+            "source": "pod:ep2",
+            "event_group": "pod:ep2",
+            "stanceQuestion": "Should frontier AI models undergo independent safety testing?",
+            "stancePosition": "Yes, models should undergo independent safety testing before release.",
+            "stanceConditions": [],
+        }
+    )
+    (extracted / "episodic_memories.jsonl").write_text(
+        legacy_line + "\n" + new_without_cond_line + "\n",
+        encoding="utf-8",
+    )
+
+    dsh_dir = tmp_path / "dsh-memories"
+    summary = run_export_pipeline(tmp_path, persona, dsh_memories_dir=dsh_dir)
+    assert summary["memory_cards_exported"] == 2
+    assert summary["stance_changes_exported"] == 0
+    assert not (tmp_path / "05-exports" / "memories" / "stance-changes.json").exists()
+    assert not (dsh_dir / "stance-changes.json").exists()
+
+    legacy_md = (tmp_path / "05-exports" / "memories" / "demo-2020-01-aaaaaaaa.md").read_text(encoding="utf-8")
+    assert 'id: "demo-2020-01-aaaaaaaa"' in legacy_md
+    assert 'eventDate: "2020-01-15"' in legacy_md
+    assert 'eventGroup: "pod:ep1"' in legacy_md
+    assert "stanceQuestion:" not in legacy_md
+    assert "stancePosition:" not in legacy_md
+    assert "stanceConditions:" not in legacy_md
+
+    new_md = (dsh_dir / "demo-2024-05-bbbbbbbb.md").read_text(encoding="utf-8")
+    assert 'stanceQuestion: "Should frontier AI models undergo independent safety testing?"' in new_md
+    assert 'stancePosition: "Yes, models should undergo independent safety testing before release."' in new_md
+    assert "stanceConditions:" not in new_md
+
+
+def test_stance_change_confirmed_with_reason_and_sync(tmp_path: Path):
+    import json
+    import re
+
+    class _StanceChangeMockLLM:
+        def chat_json(self, system_prompt: str, user_prompt: str, *, temperature: float = 0.2):
+            if "episodic memory cards" in system_prompt:
+                if "2020-03-01" in user_prompt:
+                    return {
+                        "cards": [
+                            {
+                                "topic": ["lidar", "autonomy"],
+                                "stance_summary": "Rejects lidar for self-driving cars.",
+                                "evidence": "Anyone relying on lidar is doomed because cameras are enough.",
+                                "event_date": "2020-03-01",
+                                "stance_question": "Should self-driving cars use lidar sensors?",
+                                "stance_position": "No, self-driving cars should not use lidar.",
+                                "stance_conditions": ["for passenger cars"],
+                            }
+                        ]
+                    }
+                return {
+                    "cards": [
+                        {
+                            "topic": ["lidar", "autonomy"],
+                            "stance_summary": "Supports adding lidar for redundancy.",
+                            "evidence": "We now use lidar sensors on test vehicles because edge-case fog showed vision alone had blind spots.",
+                            "event_date": "2024-06-15",
+                            "stance_question": "Should self-driving cars use lidar sensors?",
+                            "stance_position": "Yes, use lidar sensors for redundancy.",
+                            "stance_conditions": ["for passenger cars"],
+                        }
+                    ]
+                }
+            if "GENUINE stance changes" in system_prompt:
+                ids = re.findall(r"cardId:\s*([^\s]+)", user_prompt)
+                assert len(ids) == 2
+                old_id, new_id = ids[0], ids[1]
+                return {
+                    "changes": [
+                        {
+                            "oldCardId": old_id,
+                            "newCardId": new_id,
+                            "sameQuestionConfirmed": True,
+                            "conditionsCompatible": True,
+                            "changeEvidence": [
+                                {
+                                    "cardId": old_id,
+                                    "quote": "Anyone relying on lidar is doomed because cameras are enough.",
+                                },
+                                {
+                                    "cardId": new_id,
+                                    "quote": "We now use lidar sensors on test vehicles",
+                                },
+                            ],
+                            "reasonEvidence": [
+                                {
+                                    "cardId": new_id,
+                                    "quote": "edge-case fog showed vision alone had blind spots.",
+                                }
+                            ],
+                        }
+                    ]
+                }
+            return {}
+
+    persona = PersonaConfig(persona_id="demo", display_name="Demo", native_language="en")
+    splits_dir = tmp_path / "03-splits"
+    splits_dir.mkdir(parents=True)
+    rec_old = CleanedRecord(
+        doc_id="d-old",
+        persona_id="demo",
+        source_id="pod",
+        content_kind="interview",
+        event_group="pod:ep1",
+        event_date="2020-03-01",
+        text="Anyone relying on lidar is doomed because cameras are enough.",
+        word_count=10,
+    )
+    rec_new = CleanedRecord(
+        doc_id="d-new",
+        persona_id="demo",
+        source_id="pod",
+        content_kind="interview",
+        event_group="pod:ep2",
+        event_date="2024-06-15",
+        text="We now use lidar sensors on test vehicles because edge-case fog showed vision alone had blind spots.",
+        word_count=17,
+    )
+    (splits_dir / "memory_pool.jsonl").write_text(
+        rec_old.model_dump_json() + "\n" + rec_new.model_dump_json() + "\n",
+        encoding="utf-8",
+    )
+
+    report = run_extract_pipeline(tmp_path, persona, _StanceChangeMockLLM(), stage="memories")
+    assert report["memories"]["accepted_cards"] == 2
+    assert report["stance_changes"]["accepted_changes"] == 1
+    assert report["stance_changes"]["with_reason_evidence"] == 1
+
+    extracted_changes = json.loads((tmp_path / "04-extracted" / "stance-changes.json").read_text(encoding="utf-8"))
+    assert len(extracted_changes) == 1
+    assert set(extracted_changes[0].keys()) == {"oldCardId", "newCardId", "changeEvidence", "reasonEvidence"}
+
+    dsh_dir = tmp_path / "dsh-memories"
+    export_summary = run_export_pipeline(tmp_path, persona, dsh_memories_dir=dsh_dir)
+    assert export_summary["memory_cards_exported"] == 2
+    assert export_summary["stance_changes_exported"] == 1
+
+    exported_file = tmp_path / "05-exports" / "memories" / "stance-changes.json"
+    synced_file = dsh_dir / "stance-changes.json"
+    assert exported_file.exists()
+    assert synced_file.exists()
+    assert exported_file.read_text(encoding="utf-8") == synced_file.read_text(encoding="utf-8")
+
+    md_contents = [p.read_text(encoding="utf-8") for p in sorted(dsh_dir.glob("*.md"))]
+    assert len(md_contents) == 2
+    assert all('stanceQuestion: "Should self-driving cars use lidar sensors?"' in md for md in md_contents)
+    assert all('stanceConditions: ["for passenger cars"]' in md for md in md_contents)
+
+
+def test_stance_change_rejects_different_conditions_and_same_topic_only(tmp_path: Path):
+    import re
+    from bde_persona_forge.pipeline.extract import extract_stance_changes
+
+    persona = PersonaConfig(persona_id="demo", display_name="Demo", native_language="en")
+
+    # Case A: same topic & newer date, but different concrete stanceQuestion -> 0 comparison calls
+    class _CountingFailIfCalledLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def chat_json(self, system_prompt: str, user_prompt: str, *, temperature: float = 0.2):
+            self.calls += 1
+            return {"changes": []}
+
+    same_topic_cards = [
+        EpisodicMemoryCard(
+            id="demo-2020-01-11111111",
+            persona_id="demo",
+            event_date="2020-01-10",
+            topic=["AI regulation"],
+            stance_summary="Supports AI safety agency.",
+            evidence="There should be an agency overseeing AI safety.",
+            source="pod:1",
+            event_group="pod:1",
+            stance_question="Should governments create an AI safety oversight agency?",
+            stance_position="Yes, create an AI safety oversight agency.",
+        ),
+        EpisodicMemoryCard(
+            id="demo-2024-01-22222222",
+            persona_id="demo",
+            event_date="2024-01-10",
+            topic=["AI regulation"],
+            stance_summary="Opposes banning open-source weights.",
+            evidence="Banning open-source AI weights would stifle research.",
+            source="pod:2",
+            event_group="pod:2",
+            stance_question="Should governments ban open-source AI model weights?",
+            stance_position="No, open-source AI weights should not be banned.",
+        ),
+        EpisodicMemoryCard(
+            id="other-2024-02-33333333",
+            persona_id="other-person",
+            event_date="2024-02-10",
+            topic=["AI regulation"],
+            stance_summary="Opposes AI oversight agency.",
+            evidence="No agency should oversee AI.",
+            source="pod:3",
+            event_group="pod:3",
+            stance_question="Should governments create an AI safety oversight agency?",
+            stance_position="No agency should oversee AI.",
+        ),
+    ]
+    llm_zero = _CountingFailIfCalledLLM()
+    rels_a, stats_a = extract_stance_changes(same_topic_cards, persona, llm_zero)
+    assert rels_a == []
+    assert llm_zero.calls == 0
+    assert stats_a["skipped_other_persona"] == 1
+
+    # Case B: same concrete question, different stanceConditions -> rejected even if LLM returns a candidate
+    class _DifferentConditionsLLM:
+        def chat_json(self, system_prompt: str, user_prompt: str, *, temperature: float = 0.2):
+            ids = re.findall(r"cardId:\s*([^\s]+)", user_prompt)
+            return {
+                "changes": [
+                    {
+                        "oldCardId": ids[0],
+                        "newCardId": ids[1],
+                        "sameQuestionConfirmed": True,
+                        "conditionsCompatible": False,
+                        "changeEvidence": [
+                            {"cardId": ids[0], "quote": "Autopilot is ready on divided highways."},
+                            {"cardId": ids[1], "quote": "Autopilot still cannot handle dense city intersections."},
+                        ],
+                    }
+                ]
+            }
+
+    cond_cards = [
+        EpisodicMemoryCard(
+            id="demo-2020-04-aaaaaaaa",
+            persona_id="demo",
+            event_date="2020-04-01",
+            topic=["Autopilot"],
+            stance_summary="Autopilot works on highways.",
+            evidence="Autopilot is ready on divided highways.",
+            source="pod:1",
+            event_group="pod:1",
+            stance_question="Is Autopilot ready for unsupervised driving?",
+            stance_position="Yes, on divided highways.",
+            stance_conditions=["on divided highways"],
+        ),
+        EpisodicMemoryCard(
+            id="demo-2023-04-bbbbbbbb",
+            persona_id="demo",
+            event_date="2023-04-01",
+            topic=["Autopilot"],
+            stance_summary="Autopilot not ready in city streets.",
+            evidence="Autopilot still cannot handle dense city intersections.",
+            source="pod:2",
+            event_group="pod:2",
+            stance_question="Is Autopilot ready for unsupervised driving?",
+            stance_position="No, not in dense city intersections.",
+            stance_conditions=["in dense city intersections"],
+        ),
+    ]
+    rels_b, stats_b = extract_stance_changes(cond_cards, persona, _DifferentConditionsLLM())
+    assert rels_b == []
+    assert stats_b["rejected_condition_difference"] == 1
+
+    # Also verify disjoint conditions are blocked by deterministic guard even if LLM omits conditionsCompatible
+    class _OmittedCompatLLM:
+        def chat_json(self, system_prompt: str, user_prompt: str, *, temperature: float = 0.2):
+            ids = re.findall(r"cardId:\s*([^\s]+)", user_prompt)
+            return {
+                "changes": [
+                    {
+                        "oldCardId": ids[0],
+                        "newCardId": ids[1],
+                        "sameQuestionConfirmed": True,
+                        "changeEvidence": [
+                            {"cardId": ids[0], "quote": "Autopilot is ready on divided highways."},
+                            {"cardId": ids[1], "quote": "Autopilot still cannot handle dense city intersections."},
+                        ],
+                    }
+                ]
+            }
+
+    rels_b2, stats_b2 = extract_stance_changes(cond_cards, persona, _OmittedCompatLLM())
+    assert rels_b2 == []
+    assert stats_b2["rejected_condition_difference"] == 1
+
+
+def test_stance_change_without_explicit_reason_omits_reason_evidence(tmp_path: Path):
+    import json
+    import re
+
+    class _NoReasonLLM:
+        def chat_json(self, system_prompt: str, user_prompt: str, *, temperature: float = 0.2):
+            ids = re.findall(r"cardId:\s*([^\s]+)", user_prompt)
+            return {
+                "changes": [
+                    {
+                        "oldCardId": ids[0],
+                        "newCardId": ids[1],
+                        "sameQuestionConfirmed": True,
+                        "conditionsCompatible": True,
+                        "changeEvidence": [
+                            {"cardId": ids[0], "quote": "We will never ship a steering-wheel-free car before 2030."},
+                            {"cardId": ids[1], "quote": "We are shipping a steering-wheel-free robotaxi next year."},
+                        ],
+                    }
+                ]
+            }
+
+    persona = PersonaConfig(persona_id="demo", display_name="Demo", native_language="en")
+    extracted = tmp_path / "04-extracted"
+    extracted.mkdir(parents=True)
+    c1 = EpisodicMemoryCard(
+        id="demo-2021-01-aaaaaaaa",
+        persona_id="demo",
+        event_date="2021-01-10",
+        topic=["robotaxi"],
+        stance_summary="No wheel-free car before 2030.",
+        evidence="We will never ship a steering-wheel-free car before 2030.",
+        source="pod:1",
+        event_group="pod:1",
+        stance_question="Will the company ship a car without a steering wheel before 2030?",
+        stance_position="No, never before 2030.",
+    )
+    c2 = EpisodicMemoryCard(
+        id="demo-2024-10-bbbbbbbb",
+        persona_id="demo",
+        event_date="2024-10-10",
+        topic=["robotaxi"],
+        stance_summary="Shipping wheel-free robotaxi next year.",
+        evidence="We are shipping a steering-wheel-free robotaxi next year.",
+        source="pod:2",
+        event_group="pod:2",
+        stance_question="Will the company ship a car without a steering wheel before 2030?",
+        stance_position="Yes, shipping next year.",
+    )
+    (extracted / "episodic_memories.jsonl").write_text(
+        c1.model_dump_json(exclude_none=True) + "\n" + c2.model_dump_json(exclude_none=True) + "\n",
+        encoding="utf-8",
+    )
+
+    report = run_extract_pipeline(tmp_path, persona, _NoReasonLLM(), stage="stance_changes")
+    assert report["stance_changes"]["accepted_changes"] == 1
+    assert report["stance_changes"].get("with_reason_evidence", 0) == 0
+
+    run_export_pipeline(tmp_path, persona)
+    exported = json.loads((tmp_path / "05-exports" / "memories" / "stance-changes.json").read_text(encoding="utf-8"))
+    assert len(exported) == 1
+    assert "reasonEvidence" not in exported[0]
+    assert len(exported[0]["changeEvidence"]) == 2
+
+
+def test_stance_change_quote_verification_failure():
+    from bde_persona_forge.pipeline.extract import extract_stance_changes
+
+    persona = PersonaConfig(persona_id="demo", display_name="Demo", native_language="en")
+    c_old = EpisodicMemoryCard(
+        id="demo-2020-02-aaaaaaaa",
+        persona_id="demo",
+        event_date="2020-02-01",
+        topic=["remote work"],
+        stance_summary="Remote work works fine.",
+        evidence="Remote work is working surprisingly well for software engineers.",
+        source="pod:1",
+        event_group="pod:1",
+        stance_question="Should employees be allowed to work remotely full time?",
+        stance_position="Yes, remote work works well.",
+    )
+    c_new = EpisodicMemoryCard(
+        id="demo-2023-05-bbbbbbbb",
+        persona_id="demo",
+        event_date="2023-05-01",
+        topic=["remote work"],
+        stance_summary="Requires return to office.",
+        evidence="Everyone must work from the office at least forty hours a week.",
+        source="pod:2",
+        event_group="pod:2",
+        stance_question="Should employees be allowed to work remotely full time?",
+        stance_position="No, everyone must return to the office.",
+    )
+
+    class _StaticLLM:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def chat_json(self, system_prompt: str, user_prompt: str, *, temperature: float = 0.2):
+            return self.payload
+
+    # 1. Fabricated/paraphrased quote -> rejected
+    rels, stats = extract_stance_changes(
+        [c_old, c_new],
+        persona,
+        _StaticLLM(
+            {
+                "changes": [
+                    {
+                        "oldCardId": c_old.id,
+                        "newCardId": c_new.id,
+                        "sameQuestionConfirmed": True,
+                        "conditionsCompatible": True,
+                        "changeEvidence": [
+                            {"cardId": c_old.id, "quote": "Working from home is totally great for coders."},
+                            {"cardId": c_new.id, "quote": "Everyone must work from the office at least forty hours a week."},
+                        ],
+                    }
+                ]
+            }
+        ),
+    )
+    assert rels == []
+    assert stats["rejected_invalid_change_evidence"] == 1
+
+    # 2. Quote exists on c_old, but attributed to c_new -> rejected
+    rels, stats = extract_stance_changes(
+        [c_old, c_new],
+        persona,
+        _StaticLLM(
+            {
+                "changes": [
+                    {
+                        "oldCardId": c_old.id,
+                        "newCardId": c_new.id,
+                        "sameQuestionConfirmed": True,
+                        "conditionsCompatible": True,
+                        "changeEvidence": [
+                            {"cardId": c_old.id, "quote": "Remote work is working surprisingly well"},
+                            {"cardId": c_new.id, "quote": "Remote work is working surprisingly well"},
+                        ],
+                    }
+                ]
+            }
+        ),
+    )
+    assert rels == []
+    assert stats["rejected_invalid_change_evidence"] == 1
+
+    # 3. Missing oldCardId citation in changeEvidence -> rejected
+    rels, stats = extract_stance_changes(
+        [c_old, c_new],
+        persona,
+        _StaticLLM(
+            {
+                "changes": [
+                    {
+                        "oldCardId": c_old.id,
+                        "newCardId": c_new.id,
+                        "sameQuestionConfirmed": True,
+                        "conditionsCompatible": True,
+                        "changeEvidence": [
+                            {"cardId": c_new.id, "quote": "Everyone must work from the office at least forty hours a week."},
+                        ],
+                    }
+                ]
+            }
+        ),
+    )
+    assert rels == []
+    assert stats["rejected_invalid_change_evidence"] == 1
+
+    # 4. Reversed dates (oldCardId is newer than newCardId) -> rejected
+    rels, stats = extract_stance_changes(
+        [c_old, c_new],
+        persona,
+        _StaticLLM(
+            {
+                "changes": [
+                    {
+                        "oldCardId": c_new.id,
+                        "newCardId": c_old.id,
+                        "sameQuestionConfirmed": True,
+                        "conditionsCompatible": True,
+                        "changeEvidence": [
+                            {"cardId": c_new.id, "quote": "Everyone must work from the office at least forty hours a week."},
+                            {"cardId": c_old.id, "quote": "Remote work is working surprisingly well"},
+                        ],
+                    }
+                ]
+            }
+        ),
+    )
+    assert rels == []
+    assert stats["rejected_invalid_chronology"] == 1
+
+    # 5. Valid changeEvidence + fabricated reasonEvidence -> kept without reasonEvidence
+    rels, stats = extract_stance_changes(
+        [c_old, c_new],
+        persona,
+        _StaticLLM(
+            {
+                "changes": [
+                    {
+                        "oldCardId": c_old.id,
+                        "newCardId": c_new.id,
+                        "sameQuestionConfirmed": True,
+                        "conditionsCompatible": True,
+                        "changeEvidence": [
+                            {"cardId": c_old.id, "quote": "Remote work is working surprisingly well"},
+                            {"cardId": c_new.id, "quote": "Everyone must work from the office"},
+                        ],
+                        "reasonEvidence": [
+                            {"cardId": c_new.id, "quote": "Because hardware teams complained about delays."}
+                        ],
+                    }
+                ]
+            }
+        ),
+    )
+    assert len(rels) == 1
+    assert rels[0].reason_evidence is None
+    assert stats["dropped_invalid_reason_evidence"] == 1
+
+
+def test_stance_change_train_holdout_isolation_and_stale_cleanup(tmp_path: Path):
+    import json
+
+    persona = PersonaConfig(persona_id="demo", display_name="Demo", native_language="en")
+    splits_dir = tmp_path / "03-splits"
+    extracted_dir = tmp_path / "04-extracted"
+    exports_mem = tmp_path / "05-exports" / "memories"
+    dsh_dir = tmp_path / "dsh-memories"
+    splits_dir.mkdir(parents=True)
+    extracted_dir.mkdir(parents=True)
+    exports_mem.mkdir(parents=True)
+    dsh_dir.mkdir(parents=True)
+
+    mem_doc = CleanedRecord(
+        doc_id="m1",
+        persona_id="demo",
+        source_id="pod",
+        content_kind="interview",
+        event_group="pod:mem-1",
+        event_date="2020-01-01",
+        text="We should never sell batteries separately.",
+        word_count=6,
+    )
+    train_doc = mem_doc.model_copy(
+        update={
+            "doc_id": "t1",
+            "event_group": "pod:train-1",
+            "event_date": "2023-06-01",
+            "text": "Actually we now sell batteries separately.",
+        }
+    )
+    holdout_doc = mem_doc.model_copy(
+        update={
+            "doc_id": "h1",
+            "event_group": "pod:holdout-1",
+            "event_date": "2024-06-01",
+            "text": "We sell batteries directly to utilities now.",
+        }
+    )
+    (splits_dir / "memory_pool.jsonl").write_text(mem_doc.model_dump_json() + "\n", encoding="utf-8")
+    (splits_dir / "train_pool.jsonl").write_text(train_doc.model_dump_json() + "\n", encoding="utf-8")
+    (splits_dir / "holdout_pool.jsonl").write_text(holdout_doc.model_dump_json() + "\n", encoding="utf-8")
+
+    mem_card = EpisodicMemoryCard(
+        id="demo-2020-01-aaaaaaaa",
+        persona_id="demo",
+        event_date="2020-01-01",
+        topic=["batteries"],
+        stance_summary="Never sell batteries separately.",
+        evidence="We should never sell batteries separately.",
+        source="pod",
+        event_group="pod:mem-1",
+        stance_question="Should the company sell batteries separately?",
+        stance_position="No, never sell batteries separately.",
+    )
+    leaked_holdout_card = EpisodicMemoryCard(
+        id="demo-2024-06-bbbbbbbb",
+        persona_id="demo",
+        event_date="2024-06-01",
+        topic=["batteries"],
+        stance_summary="Sells batteries directly.",
+        evidence="We sell batteries directly to utilities now.",
+        source="pod",
+        event_group="pod:holdout-1",
+        stance_question="Should the company sell batteries separately?",
+        stance_position="Yes, sell batteries directly.",
+    )
+    (extracted_dir / "episodic_memories.jsonl").write_text(
+        mem_card.model_dump_json() + "\n" + leaked_holdout_card.model_dump_json() + "\n",
+        encoding="utf-8",
+    )
+
+    class _ShouldNotCompareLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def chat_json(self, system_prompt: str, user_prompt: str, *, temperature: float = 0.2):
+            self.calls += 1
+            return {"changes": []}
+
+    llm = _ShouldNotCompareLLM()
+    report = run_extract_pipeline(tmp_path, persona, llm, stage="stance_changes")
+    assert llm.calls == 0
+    assert report["stance_changes"]["skipped_disallowed_split"] == 1
+    assert not (extracted_dir / "stance-changes.json").exists()
+
+    # Manually plant a leaked stance-changes.json and stale exported files; export must reject & clean them up
+    leaked_rel = [
+        {
+            "oldCardId": mem_card.id,
+            "newCardId": leaked_holdout_card.id,
+            "changeEvidence": [
+                {"cardId": mem_card.id, "quote": "We should never sell batteries separately."},
+                {"cardId": leaked_holdout_card.id, "quote": "We sell batteries directly to utilities now."},
+            ],
+        }
+    ]
+    (extracted_dir / "stance-changes.json").write_text(json.dumps(leaked_rel), encoding="utf-8")
+    (exports_mem / "stance-changes.json").write_text("[]", encoding="utf-8")
+    (dsh_dir / "stance-changes.json").write_text("[]", encoding="utf-8")
+
+    export_summary = run_export_pipeline(tmp_path, persona, dsh_memories_dir=dsh_dir)
+    assert export_summary["stance_changes_exported"] == 0
+    assert not (exports_mem / "stance-changes.json").exists()
+    assert not (dsh_dir / "stance-changes.json").exists()

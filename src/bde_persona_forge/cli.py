@@ -158,7 +158,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_extract = sub.add_parser("extract", help="Run LLM extraction (DeepSeek / OpenAI-compatible) for BDES core, episodic memories, and eval QA.")
     p_extract.add_argument("--persona", required=True)
-    p_extract.add_argument("--stage", choices=["memories", "bde", "eval", "all"], default="all")
+    p_extract.add_argument(
+        "--stage",
+        choices=["memories", "stance_changes", "bde", "eval", "all"],
+        default="all",
+    )
     p_extract.add_argument("--max-docs", type=int, default=None, help="Limit documents per split (great for low-cost dry-run).")
     p_extract.add_argument("--max-chunks", type=int, default=None, help="Limit total LLM chunks per split.")
     p_extract.add_argument("--base-url", default=None, help="Override LLM_BASE_URL (default: https://api.deepseek.com/v1).")

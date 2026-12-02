@@ -9,8 +9,19 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from ..config import PersonaConfig
-from ..schemas import BDECore, CleanedRecord, EpisodicMemoryCard, EvalItem
-from .validate import verify_verbatim_evidence
+from ..schemas import (
+    BDECore,
+    CleanedRecord,
+    EpisodicMemoryCard,
+    EvalItem,
+    StanceChangeRelation,
+)
+from .validate import (
+    is_strictly_earlier_date,
+    parse_event_date_bounds,
+    validate_stance_change_relation,
+    verify_verbatim_evidence,
+)
 
 
 class JsonLLM(Protocol):
@@ -146,10 +157,15 @@ Each card MUST have:
 - "evidence": an EXACT, VERBATIM quote copied character-for-character from the passage (do NOT paraphrase, summarize, or fix grammar)
 - "event_date": YYYY-MM-DD or YYYY-MM or YYYY if explicitly known from metadata/text (e.g. [2024-05-01] prefix), else use the provided fallback date
 
+Optional structured stance fields (include ONLY when directly supported by the passage):
+- "stance_question": concise, canonical concrete question directly answered by the utterance (a specific issue question, NOT a broad topic label; avoid putting the person's own name or conditional clauses into "stance_question"; omit if no concrete question is answered)
+- "stance_position": concise statement of the position expressed in answer to "stance_question" (omit if unclear)
+- "stance_conditions": optional array of concrete applicability conditions/triggers grounded in the passage (e.g. "on highways", "if Apple integrates OpenAI at the OS level"); OMIT or return empty if no explicit condition is stated—never invent conditions or turn vague adverbs like "over time" into conditions
+
 Rules:
 - Only extract views clearly belonging to the target person (ignore hosts/interviewers).
 - Skip generic filler, small talk, or content without a clear opinion/fact.
-- Write "topic" and "stance_summary" strictly in the target person's declared native language (if the passage is in another language, you may include one key original-language proper noun/term in "topic" to aid bilingual retrieval).
+- Write "topic", "stance_summary", "stance_question", "stance_position", and "stance_conditions" strictly in the target person's declared native language (if the passage is in another language, you may include one key original-language proper noun/term in "topic" to aid bilingual retrieval).
 - Keep "evidence" as an EXACT verbatim substring in the passage's original language (NEVER translate "evidence") so an automated substring checker will pass."""
 
 
@@ -223,6 +239,9 @@ def extract_episodic_memories(
                     continue
 
                 cid = hashlib.sha1(f"{u['unit_id']}:{idx}:{ev_key[:40]}".encode("utf-8")).hexdigest()[:14]
+                raw_question = item.get("stance_question") if "stance_question" in item else item.get("stanceQuestion")
+                raw_position = item.get("stance_position") if "stance_position" in item else item.get("stancePosition")
+                raw_conditions = item.get("stance_conditions") if "stance_conditions" in item else item.get("stanceConditions")
                 card = EpisodicMemoryCard(
                     id=f"{persona.persona_id}-{event_date[:7]}-{cid[:8]}",
                     persona_id=persona.persona_id,
@@ -232,6 +251,9 @@ def extract_episodic_memories(
                     evidence=evidence,
                     source=u["source"],
                     event_group=u["event_group"],
+                    stance_question=raw_question,
+                    stance_position=raw_position,
+                    stance_conditions=raw_conditions,
                 )
 
                 if not verify_verbatim_evidence(card, [u["text"]], min_ratio=min_verbatim_ratio):
@@ -492,6 +514,342 @@ def extract_eval_items(
     return items
 
 
+_ASCII_WORD_RE = re.compile(r"[a-z0-9]+")
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+")
+_QUESTION_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "being",
+        "do",
+        "does",
+        "did",
+        "can",
+        "could",
+        "should",
+        "would",
+        "will",
+        "may",
+        "might",
+        "must",
+        "what",
+        "which",
+        "who",
+        "whom",
+        "whose",
+        "when",
+        "where",
+        "why",
+        "how",
+        "about",
+        "on",
+        "in",
+        "at",
+        "to",
+        "for",
+        "of",
+        "with",
+        "by",
+        "from",
+        "as",
+        "and",
+        "or",
+        "not",
+        "if",
+        "whether",
+        "you",
+        "your",
+        "they",
+        "their",
+        "it",
+        "its",
+        "this",
+        "that",
+        "these",
+        "those",
+        "think",
+        "view",
+        "opinion",
+        "stance",
+    }
+)
+_CJK_QUESTION_STOPWORDS = frozenset({"什么", "怎么", "如何", "是否", "有没有", "为什么", "为何", "哪些", "哪个", "觉得", "认为", "看待", "看法", "立场"})
+
+
+def _normalize_stance_question(question: str) -> str:
+    cleaned = re.sub(r"\s+", " ", question).strip().strip('"\'“”‘’')
+    cleaned = re.sub(r"[?？.。!！]+$", "", cleaned).strip().lower()
+    cleaned = re.sub(r"\bartificial intelligence\b", "ai", cleaned)
+    return cleaned
+
+
+def _stem_ascii_token(tok: str) -> str:
+    if len(tok) >= 6 and tok.endswith("ing"):
+        return tok[:-3]
+    if len(tok) >= 5 and tok.endswith("ed"):
+        return tok[:-2]
+    if len(tok) >= 5 and tok.endswith("s") and not tok.endswith("ss"):
+        return tok[:-1]
+    return tok
+
+
+def _question_tokens(text: str) -> set[str]:
+    norm = _normalize_stance_question(text)
+    tokens: set[str] = set()
+    for w in _ASCII_WORD_RE.findall(norm):
+        if w in _QUESTION_STOPWORDS:
+            continue
+        stemmed = _stem_ascii_token(w)
+        if stemmed not in _QUESTION_STOPWORDS:
+            tokens.add(stemmed)
+    for run in _CJK_RUN_RE.findall(norm):
+        if len(run) == 1:
+            tokens.add(run)
+            continue
+        for i in range(len(run) - 1):
+            bg = run[i : i + 2]
+            if bg not in _CJK_QUESTION_STOPWORDS:
+                tokens.add(bg)
+    return tokens
+
+
+def _questions_match(q1: str, q2: str) -> bool:
+    n1 = _normalize_stance_question(q1)
+    n2 = _normalize_stance_question(q2)
+    if not n1 or not n2:
+        return False
+    if n1 == n2:
+        return True
+    t1 = _question_tokens(n1)
+    t2 = _question_tokens(n2)
+    if not t1 or not t2:
+        return False
+    inter = len(t1 & t2)
+    if inter < 2:
+        return False
+    dice = (2.0 * inter) / (len(t1) + len(t2))
+    return dice >= 0.6
+
+
+def _conditions_are_disjoint(
+    old_conds: list[str] | None,
+    new_conds: list[str] | None,
+) -> bool:
+    if not old_conds or not new_conds:
+        return False
+    norm_old = {re.sub(r"\s+", " ", c).strip().lower() for c in old_conds if c.strip()}
+    norm_new = {re.sub(r"\s+", " ", c).strip().lower() for c in new_conds if c.strip()}
+    if not norm_old or not norm_new or norm_old == norm_new:
+        return False
+    old_tokens: set[str] = set()
+    for c in norm_old:
+        old_tokens |= _question_tokens(c)
+    new_tokens: set[str] = set()
+    for c in norm_new:
+        new_tokens |= _question_tokens(c)
+    if not old_tokens or not new_tokens:
+        return norm_old.isdisjoint(norm_new)
+    return len(old_tokens & new_tokens) == 0
+
+
+def _group_stance_candidates(
+    cards: list[EpisodicMemoryCard],
+    *,
+    persona_id: str | None = None,
+) -> list[list[EpisodicMemoryCard]]:
+    """
+    Group eligible cards strictly by (same persona_id, matching concrete stance_question),
+    keeping only clusters with >= 2 cards spanning strictly ordered dates.
+    """
+    by_persona: dict[str, list[EpisodicMemoryCard]] = defaultdict(list)
+    for card in cards:
+        if persona_id is not None and card.persona_id != persona_id:
+            continue
+        if not card.stance_question or not card.stance_position:
+            continue
+        if parse_event_date_bounds(card.event_date) is None:
+            continue
+        by_persona[card.persona_id].append(card)
+
+    groups: list[list[EpisodicMemoryCard]] = []
+    for pid in sorted(by_persona.keys()):
+        p_cards = sorted(
+            by_persona[pid],
+            key=lambda c: (parse_event_date_bounds(c.event_date) or ("", ""), c.id),
+        )
+        clusters: list[tuple[str, list[EpisodicMemoryCard]]] = []
+        for card in p_cards:
+            q = card.stance_question or ""
+            placed = False
+            for rep_q, bucket in clusters:
+                if _questions_match(rep_q, q):
+                    bucket.append(card)
+                    placed = True
+                    break
+            if not placed:
+                clusters.append((q, [card]))
+
+        for _, bucket in clusters:
+            if len(bucket) < 2:
+                continue
+            has_strict_order = any(
+                is_strictly_earlier_date(bucket[i].event_date, bucket[j].event_date)
+                for i in range(len(bucket))
+                for j in range(i + 1, len(bucket))
+            )
+            if has_strict_order:
+                groups.append(bucket)
+    return groups
+
+
+_STANCE_CHANGE_SYSTEM_PROMPT = """You are a strict forensic analyst detecting GENUINE stance changes over time for a single person on the SAME concrete question.
+Return a JSON object with key "changes": an array of 0 or more objects.
+Each object MUST have:
+- "oldCardId": the cardId of the STRICTLY EARLIER statement
+- "newCardId": the cardId of the STRICTLY LATER statement
+- "sameQuestionConfirmed": boolean (true ONLY if both cards clearly answer the exact same concrete question)
+- "conditionsCompatible": boolean (true ONLY if the positions conflict under compatible conditions; false if the apparent difference merely comes from different stanceConditions or different scopes/contexts)
+- "changeEvidence": array of {"cardId": ..., "quote": ...} containing EXACT VERBATIM substrings copied character-for-character from the cards' "evidence" fields, citing BOTH oldCardId and newCardId to prove the old stance and the conflicting new stance
+- "reasonEvidence": OPTIONAL array of {"cardId": ..., "quote": ...} ONLY when the person explicitly explains WHY their stance changed; OMIT this field if no reason is explicitly stated in the quotes
+
+CRITICAL Rules:
+- Same topic, a newer date, added detail/elaboration, or DIFFERENT stanceConditions/scopes are NOT stance changes.
+- Every "quote" MUST be copied character-for-character from the corresponding card's "evidence" text (do NOT quote stance_summary or stance_position, and do NOT paraphrase).
+- If there is no clear contradiction or reversal under compatible conditions, return {"changes": []}."""
+
+
+def extract_stance_changes(
+    cards: list[EpisodicMemoryCard],
+    persona: PersonaConfig,
+    llm: JsonLLM,
+    *,
+    disallowed_event_groups: set[str] | None = None,
+    max_workers: int = 6,
+) -> tuple[list[StanceChangeRelation], dict[str, int]]:
+    stats: Counter[str] = Counter()
+    eligible_cards: list[EpisodicMemoryCard] = []
+    for card in cards:
+        if card.persona_id != persona.persona_id:
+            stats["skipped_other_persona"] += 1
+            continue
+        if disallowed_event_groups and card.event_group in disallowed_event_groups:
+            stats["skipped_disallowed_split"] += 1
+            continue
+        eligible_cards.append(card)
+
+    groups = _group_stance_candidates(eligible_cards, persona_id=persona.persona_id)
+    stats["candidate_groups"] = len(groups)
+    if not groups:
+        return [], dict(stats)
+
+    cards_by_id = {c.id: c for c in eligible_cards}
+
+    def _run_group(group: list[EpisodicMemoryCard]) -> tuple[list[EpisodicMemoryCard], dict[str, Any]]:
+        card_blocks = []
+        for c in group:
+            cond_line = ", ".join(c.stance_conditions) if c.stance_conditions else "(none)"
+            card_blocks.append(
+                f"- cardId: {c.id}\n"
+                f"  eventDate: {c.event_date}\n"
+                f"  eventGroup: {c.event_group}\n"
+                f"  stanceQuestion: {c.stance_question}\n"
+                f"  stancePosition: {c.stance_position}\n"
+                f"  stanceConditions: {cond_line}\n"
+                f"  evidence: {json.dumps(c.evidence, ensure_ascii=False)}"
+            )
+        user_prompt = (
+            f"Target person: {persona.display_name} (persona_id={persona.persona_id})\n"
+            f"Candidate cards ordered chronologically ({len(group)} items):\n"
+            + "\n".join(card_blocks)
+        )
+        return group, llm.chat_json(_STANCE_CHANGE_SYSTEM_PROMPT, user_prompt, temperature=0.0)
+
+    accepted_by_pair: dict[tuple[str, str], StanceChangeRelation] = {}
+    with ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(groups)))) as pool:
+        futures = [pool.submit(_run_group, g) for g in groups]
+        for fut in as_completed(futures):
+            try:
+                group, res = fut.result()
+            except Exception as exc:
+                stats["failed_comparisons"] += 1
+                print(f"  [stance_changes] ERROR: {exc}", flush=True)
+                continue
+            stats["comparisons_run"] += 1
+            group_ids = {c.id for c in group}
+            raw_changes = res.get("changes") or []
+            if not isinstance(raw_changes, list):
+                continue
+
+            for item in raw_changes:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("sameQuestionConfirmed") is False:
+                    stats["rejected_not_same_question"] += 1
+                    continue
+                if item.get("conditionsCompatible") is False:
+                    stats["rejected_condition_difference"] += 1
+                    continue
+
+                try:
+                    candidate = StanceChangeRelation.model_validate(item)
+                except Exception:
+                    stats["rejected_invalid_schema"] += 1
+                    continue
+
+                if candidate.old_card_id not in group_ids or candidate.new_card_id not in group_ids:
+                    stats["rejected_out_of_group"] += 1
+                    continue
+
+                old_card = cards_by_id.get(candidate.old_card_id)
+                new_card = cards_by_id.get(candidate.new_card_id)
+                if (
+                    old_card is not None
+                    and new_card is not None
+                    and _conditions_are_disjoint(old_card.stance_conditions, new_card.stance_conditions)
+                    and item.get("conditionsCompatible") is not True
+                ):
+                    stats["rejected_condition_difference"] += 1
+                    continue
+
+                verified, status_reason = validate_stance_change_relation(
+                    candidate,
+                    cards_by_id,
+                    persona_id=persona.persona_id,
+                    disallowed_event_groups=disallowed_event_groups,
+                )
+                if verified is None:
+                    stats[f"rejected_{status_reason or 'invalid'}"] += 1
+                    continue
+                if status_reason == "dropped_invalid_reason_evidence":
+                    stats["dropped_invalid_reason_evidence"] += 1
+
+                pair_key = (verified.old_card_id, verified.new_card_id)
+                if pair_key in accepted_by_pair:
+                    continue
+                accepted_by_pair[pair_key] = verified
+                stats["accepted_changes"] += 1
+                if verified.reason_evidence:
+                    stats["with_reason_evidence"] += 1
+
+    relations = sorted(
+        accepted_by_pair.values(),
+        key=lambda r: (
+            cards_by_id[r.old_card_id].event_date,
+            cards_by_id[r.new_card_id].event_date,
+            r.old_card_id,
+            r.new_card_id,
+        ),
+    )
+    return relations, dict(stats)
+
+
 def _read_cleaned(path: Path) -> list[CleanedRecord]:
     if not path.exists():
         return []
@@ -502,12 +860,20 @@ def _read_cleaned(path: Path) -> list[CleanedRecord]:
     ]
 
 
+def _load_disallowed_event_groups(splits_dir: Path) -> set[str]:
+    disallowed: set[str] = set()
+    for pool_name in ("train_pool.jsonl", "holdout_pool.jsonl"):
+        for rec in _read_cleaned(splits_dir / pool_name):
+            disallowed.add(rec.event_group)
+    return disallowed
+
+
 def run_extract_pipeline(
     data_dir: Path,
     persona: PersonaConfig,
     llm: JsonLLM,
     *,
-    stage: Literal["memories", "bde", "eval", "all"] = "all",
+    stage: Literal["memories", "stance_changes", "bde", "eval", "all"] = "all",
     max_docs: int | None = None,
     max_chunks: int | None = None,
 ) -> dict[str, Any]:
@@ -517,6 +883,7 @@ def run_extract_pipeline(
     report: dict[str, Any] = {}
 
     cards_path = out_dir / "episodic_memories.jsonl"
+    stance_changes_path = out_dir / "stance-changes.json"
     bde_path = out_dir / "bde_core.json"
 
     cards: list[EpisodicMemoryCard] = []
@@ -527,7 +894,7 @@ def run_extract_pipeline(
         )
         with cards_path.open("w", encoding="utf-8") as f:
             for c in cards:
-                f.write(c.model_dump_json() + "\n")
+                f.write(c.model_dump_json(exclude_none=True) + "\n")
         report["memories"] = mem_stats
     elif cards_path.exists():
         cards = [
@@ -535,6 +902,24 @@ def run_extract_pipeline(
             for ln in cards_path.read_text(encoding="utf-8").splitlines()
             if ln.strip()
         ]
+
+    if stage in {"memories", "stance_changes", "all"}:
+        disallowed_groups = _load_disallowed_event_groups(splits_dir)
+        stance_changes, stance_stats = extract_stance_changes(
+            cards,
+            persona,
+            llm,
+            disallowed_event_groups=disallowed_groups,
+        )
+        if stance_changes:
+            payload = [r.model_dump(by_alias=True, exclude_none=True) for r in stance_changes]
+            stance_changes_path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        elif stance_changes_path.exists():
+            stance_changes_path.unlink()
+        report["stance_changes"] = stance_stats
 
     bde: BDECore | None = None
     if stage in {"bde", "all"}:
