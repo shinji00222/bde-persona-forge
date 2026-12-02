@@ -178,6 +178,13 @@ def summarize_micro_reactions(items: list[MicroReactionRecord]) -> dict[str, obj
     }
 
 
+def _normalize_title_key(title: str | None) -> str:
+    if not title:
+        return ""
+    unescaped = html.unescape(str(title)).lower()
+    return re.sub(r"[^a-z0-9\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+", " ", unescaped).strip()
+
+
 def clean_records(
     records: Iterable[RawRecord],
     cfg: CleaningConfig,
@@ -187,6 +194,7 @@ def clean_records(
     micro_reactions: list[MicroReactionRecord] = []
     lsh = _SimpleLSH(threshold=cfg.dedup_threshold)
     exact_hashes: set[str] = set()
+    seen_titles: set[tuple[str, str]] = set()
 
     for rec in records:
         stats["total_raw"] += 1
@@ -242,6 +250,11 @@ def clean_records(
             stats["dropped_no_date"] += 1
             continue
 
+        title_key = _normalize_title_key(rec.title) if rec.content_kind != "social" else ""
+        if len(title_key) >= 10 and (rec.content_kind, title_key) in seen_titles:
+            stats["dropped_title_dup"] += 1
+            continue
+
         exact_h = hashlib.sha1(text.lower().encode("utf-8")).hexdigest()
         if exact_h in exact_hashes:
             stats["dropped_exact_dup"] += 1
@@ -252,6 +265,8 @@ def clean_records(
             stats["dropped_near_dup"] += 1
             continue
 
+        if len(title_key) >= 10:
+            seen_titles.add((rec.content_kind, title_key))
         exact_hashes.add(exact_h)
         doc_id = hashlib.sha1(f"{rec.record_id}:{exact_h[:10]}".encode("utf-8")).hexdigest()[:16]
         lsh.insert(doc_id, sig)

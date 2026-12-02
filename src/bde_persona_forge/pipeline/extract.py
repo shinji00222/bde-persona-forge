@@ -92,13 +92,16 @@ def _prepare_work_units(
 
     units: list[dict[str, Any]] = []
     for rec in long_form:
-        for idx, ch in enumerate(chunk_text(rec.text)):
+        chunks = chunk_text(rec.text)
+        doc_intro = re.sub(r"\s+", " ", rec.text[:360]).strip() if len(chunks) > 1 else ""
+        for idx, ch in enumerate(chunks):
             units.append(
                 {
                     "unit_id": f"{rec.doc_id}:{idx}",
                     "source": rec.title or rec.source_id,
                     "event_group": rec.event_group,
                     "event_date": rec.event_date or "unknown",
+                    "doc_intro": doc_intro,
                     "text": ch,
                 }
             )
@@ -189,11 +192,17 @@ def extract_episodic_memories(
         return cards, dict(stats)
 
     def _run_unit(u: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        intro_line = (
+            f"Document intro (context for speaker attribution; ignore non-target guests): {u['doc_intro']}\n"
+            if u.get("doc_intro")
+            else ""
+        )
         user_prompt = (
             f"Target person: {persona.display_name} (aliases: {', '.join(persona.aliases)})\n"
             f"Native language: {persona.native_language} (write 'topic' and 'stance_summary' strictly in this native language; keep 'evidence' verbatim in the passage's original language)\n"
             f"Source: {u['source']}\n"
-            f"Fallback event_date: {u['event_date']}\n\n"
+            f"Fallback event_date: {u['event_date']}\n"
+            f"{intro_line}\n"
             f"Passage:\n{u['text']}"
         )
         return u, llm.chat_json(_MEMORY_SYSTEM_PROMPT, user_prompt, temperature=0.1)
@@ -371,6 +380,7 @@ CRITICAL Rules:
 - Prioritize TRANSFERABLE decision procedures (D), trade-off frameworks, and evaluation red lines (E). SKIP narrow factual trivia, isolated statistics, or one-off biographical/supply-chain facts that only test memorization rather than how the person thinks.
 - NEVER write third-person reading-comprehension questions like "What does [Name] think about..." or "How did [Name] react to...". Always ask the person directly ("What do you think...", "Why did you decide...").
 - Write "question", "ground_truth", "keyPoints", "rebuttal_question", and "rebuttal_expectation" strictly in the target person's declared native language, addressing the person directly in natural second-person phrasing in that language (e.g. "you"/"your", "你"/"你的", "あなた").
+- MULTI-GUEST / INTERVIEWER GUARD: If the document intro or passage indicates a multi-guest podcast/panel (other guests besides the target person), verify that the substantive view or personal story is ACTUALLY spoken by the target person—NOT by the host or another guest (such as a patient, co-founder, or panelist). If a chunk appears to be another guest speaking about their own life/role, or you cannot be confident the target person is the speaker, return {"items": []}.
 - Only create items where the passage contains a substantive view or decision spoken BY the target person themselves.
 - Do NOT invent facts outside the passage."""
 
@@ -469,11 +479,17 @@ def extract_eval_items(
     units = _prepare_work_units(records, require_date=False, max_docs=max_docs, max_chunks=max_chunks)
 
     def _run_unit(u: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        intro_line = (
+            f"Document intro (context for speaker attribution; ignore non-target guests): {u['doc_intro']}\n"
+            if u.get("doc_intro")
+            else ""
+        )
         user_prompt = (
             f"Target person: {persona.display_name}\n"
             f"Native language: {persona.native_language} (write BOTH 'question' and 'ground_truth' strictly in this native language, addressing the person directly in second person)\n"
             f"Source: {u['source']}\n"
-            f"Event date: {u['event_date']}\n\n"
+            f"Event date: {u['event_date']}\n"
+            f"{intro_line}\n"
             f"Passage:\n{u['text']}"
         )
         return u, llm.chat_json(_EVAL_SYSTEM_PROMPT, user_prompt, temperature=0.2)

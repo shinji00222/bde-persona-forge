@@ -1393,3 +1393,48 @@ def test_eval_extraction_emits_topic_keypoints_rebuttal_and_deduplicates(tmp_pat
     }
     assert row["rebuttal_question"] == "What if automation can ship faster this quarter?"
     assert row["rebuttal_expectation"] == "Hold the delete-before-automate order despite short-term speed pressure."
+
+
+def test_clean_deduplicates_cross_source_interview_title_and_eval_passes_doc_intro():
+    from bde_persona_forge.pipeline.extract import _prepare_work_units
+
+    raw1 = RawRecord(
+        record_id="src-a:252",
+        persona_id="demo",
+        source_id="src-a",
+        source_type="hf_podcast",
+        content_kind="interview",
+        event_group="src-a:Demo Episode #252",
+        event_date="2021-12-28",
+        title="Demo Person: Mars &amp; Robotics | Podcast #252",
+        text="We have to boil everything down to first principles of physics and reason up from fundamental truths in manufacturing. " * 3,
+    )
+    raw2 = RawRecord(
+        record_id="src-b:252",
+        persona_id="demo",
+        source_id="src-b",
+        source_type="hf_podcast",
+        content_kind="interview",
+        event_group="src-b:Demo Episode #252",
+        event_date="2021-12-28",
+        title="Demo Person: Mars & Robotics | Podcast #252",
+        text="completely different whisper transcript words without punctuation so minhash would not match at all for this episode " * 3,
+    )
+    cleaned, _, stats = clean_records([raw1, raw2], CleaningConfig(min_words_interview=10))
+    assert len(cleaned) == 1
+    assert stats["dropped_title_dup"] == 1
+
+    long_doc = CleanedRecord(
+        doc_id="multi-1",
+        persona_id="demo",
+        source_id="pod",
+        content_kind="interview",
+        event_group="pod:ep438",
+        event_date="2024-08-02",
+        title="Multi Guest Episode",
+        text="The following is a conversation with Demo Person, Alice, and Bob about engineering. " + ("word " * 1600),
+        word_count=1615,
+    )
+    units = _prepare_work_units([long_doc])
+    assert len(units) >= 2
+    assert "Demo Person, Alice, and Bob" in units[1]["doc_intro"]
