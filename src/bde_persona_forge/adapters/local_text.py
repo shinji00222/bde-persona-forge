@@ -54,12 +54,18 @@ def fetch_local_text(
                     if not text:
                         continue
                     rec_id = row.get("id") or f"{fp.stem}-{idx}"
+                    raw_kind = str(row.get("content_kind") or "document").strip()
+                    content_kind = (
+                        raw_kind
+                        if raw_kind in {"interview", "earnings", "social", "document"}
+                        else "document"
+                    )
                     yield RawRecord(
                         record_id=f"{source.id}:{rec_id}",
                         persona_id=persona.persona_id,
                         source_id=source.id,
                         source_type="local_text",
-                        content_kind="document",
+                        content_kind=content_kind,
                         event_group=f"{source.id}:{row.get('event_group') or fp.stem}",
                         event_date=str(row["event_date"]) if row.get("event_date") else None,
                         title=str(row.get("title") or fp.stem),

@@ -1,0 +1,34 @@
+# Media sources manifest for zero-token WSL FunASR + CAM++ ingestion
+# Copy this file to personas/<persona-id>/media_sources.yaml (git-ignored)
+# and fill in Bilibili/podcast URLs, local audio/video files, or existing transcripts (.srt/.vtt/.txt/.md/.json).
+
+# Optional 5-15s clean mono/stereo voice clip of the target speaker for CAM++ voiceprint matching:
+# voice_ref: "./data/example-person/00-media/voice_ref.wav"
+voice_ref: null
+
+min_chars: 20
+max_turn_chars: 1200
+max_context_chars: 420
+speaker_similarity_threshold: 0.45
+
+items: []
+  # Example 1: Public video or podcast URL (downloaded as audio-only by yt-dlp in WSL)
+  # - id: ep01-interview
+  #   url: "https://www.bilibili.com/video/BV..."
+  #   event_date: "2024-05-10"
+  #   title: "Depth Interview on Clinical Decisions"
+  #   kind: "interview"   # interview | consultation | monologue
+  #
+  # Example 2: Local recording + optional explicit speaker label
+  # - id: case01-round
+  #   local_path: "./data/example-person/00-media/raw/case01.m4a"
+  #   event_date: "2023-11-02"
+  #   title: "Ward Round Case Discussion"
+  #   kind: "consultation"
+  #
+  # Example 3: Existing transcript/subtitle (.srt / .vtt / .txt / .md / .json) - skips ASR completely
+  # - id: doc-transcript-01
+  #   transcript_path: "./data/example-person/00-media/transcripts/ep02.txt"
+  #   event_date: "2024-08-18"
+  #   title: "Podcast Transcript"
+  #   kind: "interview"

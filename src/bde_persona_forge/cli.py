@@ -7,8 +7,10 @@ from pathlib import Path
 
 from .config import load_persona_config
 from .llm import OpenAICompatClient, load_dotenv_file
+from .pipeline.batch import BATCH_STAGES, bundle_for_dsh, discover_persona_ids, run_batch_pipeline
 from .pipeline.export import run_export_pipeline
 from .pipeline.extract import run_extract_pipeline
+from .pipeline.media_ingest import DEFAULT_WSL_PYTHON, run_media_ingest
 from .pipeline.workflow import clean_corpus, fetch_corpus, resolve_data_dir, split_corpus
 from .schemas import CleanedRecord
 from .web.server import serve_ui
@@ -100,6 +102,74 @@ def cmd_ui(args: argparse.Namespace) -> int:
     return 0
 
 
+def _resolve_persona_selection(args: argparse.Namespace, root_dir: Path) -> list[str]:
+    if getattr(args, "personas", None):
+        return [p.strip() for p in str(args.personas).split(",") if p.strip()]
+    return discover_persona_ids(root_dir, prefix=getattr(args, "prefix", None))
+
+
+def cmd_ingest_media(args: argparse.Namespace) -> int:
+    root_dir = _resolve_root(args.root)
+    persona = load_persona_config(args.persona, root_dir)
+    data_dir = resolve_data_dir(root_dir, persona.persona_id)
+    manifest_path = Path(args.manifest).resolve() if args.manifest else None
+    report = run_media_ingest(
+        root_dir=root_dir,
+        data_dir=data_dir,
+        persona_id=persona.persona_id,
+        display_name=persona.display_name,
+        aliases=persona.aliases,
+        manifest_path=manifest_path,
+        runtime=args.runtime,
+        media_python=args.media_python,
+        wsl_python=args.wsl_python,
+        force=args.force,
+        skip_download=args.skip_download,
+        skip_asr=args.skip_asr,
+        log=print,
+    )
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_bundle_dsh(args: argparse.Namespace) -> int:
+    root_dir = _resolve_root(args.root)
+    persona_ids = _resolve_persona_selection(args, root_dir)
+    out_dir = Path(args.out)
+    if not out_dir.is_absolute():
+        out_dir = (root_dir / out_dir).resolve()
+    report = bundle_for_dsh(root_dir, persona_ids, out_dir)
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_batch_run(args: argparse.Namespace) -> int:
+    root_dir = _resolve_root(args.root)
+    persona_ids = _resolve_persona_selection(args, root_dir)
+    stages = [s.strip() for s in str(args.stages).split(",") if s.strip()]
+    bundle_dir = Path(args.bundle_dir).resolve() if args.bundle_dir else None
+    report = run_batch_pipeline(
+        root_dir=root_dir,
+        persona_ids=persona_ids,
+        stages=stages,
+        max_docs=args.max_docs,
+        max_chunks=args.max_chunks,
+        base_url=args.base_url,
+        model=args.model,
+        runtime=args.runtime,
+        media_python=args.media_python,
+        wsl_python=args.wsl_python,
+        force=args.force,
+        skip_download=args.skip_download,
+        skip_asr=args.skip_asr,
+        bundle_dir=bundle_dir,
+        log=print,
+    )
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    has_err = any(r.get("status") == "error" for r in report.get("results", []))
+    return 1 if has_err else 0
+
+
 def cmd_stats(args: argparse.Namespace) -> int:
     root_dir = _resolve_root(args.root)
     data_dir = resolve_data_dir(root_dir, args.persona)
@@ -187,6 +257,55 @@ def build_parser() -> argparse.ArgumentParser:
     p_ui.add_argument("--port", type=int, default=8765)
     p_ui.add_argument("--no-browser", action="store_true", help="Do not auto-open browser.")
     p_ui.set_defaults(func=cmd_ui)
+
+    p_ingest = sub.add_parser(
+        "ingest-media",
+        help="Zero-token audio/subtitle/transcript ingestion via FunASR + CAM++ into 00-local-sources/media.jsonl.",
+    )
+    p_ingest.add_argument("--persona", required=True)
+    p_ingest.add_argument("--manifest", default=None, help="Optional path to media_sources.yaml")
+    p_ingest.add_argument("--runtime", choices=["auto", "local", "wsl"], default="auto")
+    p_ingest.add_argument("--media-python", default=None, help="Python executable for local [media] runtime.")
+    p_ingest.add_argument("--wsl-python", default=DEFAULT_WSL_PYTHON, help="Python executable inside WSL when --runtime wsl.")
+    p_ingest.add_argument("--force", action="store_true")
+    p_ingest.add_argument("--skip-download", action="store_true")
+    p_ingest.add_argument("--skip-asr", action="store_true", help="Reuse existing transcripts/subtitles without calling ASR.")
+    p_ingest.set_defaults(func=cmd_ingest_media)
+
+    p_bundle = sub.add_parser(
+        "bundle-dsh",
+        help="Assemble multiple personas' 05-exports into one parent folder for DSH batch mount.",
+    )
+    p_bundle.add_argument("--personas", default=None, help="Comma-separated persona IDs (defaults to all discovered).")
+    p_bundle.add_argument("--all", action="store_true", help="Include all discovered personas under personas/.")
+    p_bundle.add_argument("--prefix", default=None, help="Filter discovered persona IDs by prefix (e.g. dr-).")
+    p_bundle.add_argument("--out", default="outputs/dsh-batch", help="Target parent directory for DSH batch mount.")
+    p_bundle.set_defaults(func=cmd_bundle_dsh)
+
+    p_batch = sub.add_parser(
+        "batch-run",
+        help="Run pipeline stages across multiple personas and optionally bundle for DSH.",
+    )
+    p_batch.add_argument("--personas", default=None, help="Comma-separated persona IDs (defaults to all discovered).")
+    p_batch.add_argument("--all", action="store_true")
+    p_batch.add_argument("--prefix", default=None, help="Filter discovered persona IDs by prefix (e.g. dr-).")
+    p_batch.add_argument(
+        "--stages",
+        default="fetch,clean,split",
+        help=f"Comma-separated stages from: {','.join(BATCH_STAGES)}",
+    )
+    p_batch.add_argument("--max-docs", type=int, default=None)
+    p_batch.add_argument("--max-chunks", type=int, default=None)
+    p_batch.add_argument("--base-url", default=None)
+    p_batch.add_argument("--model", default=None)
+    p_batch.add_argument("--runtime", choices=["auto", "local", "wsl"], default="auto")
+    p_batch.add_argument("--media-python", default=None)
+    p_batch.add_argument("--wsl-python", default=DEFAULT_WSL_PYTHON)
+    p_batch.add_argument("--force", action="store_true")
+    p_batch.add_argument("--skip-download", action="store_true")
+    p_batch.add_argument("--skip-asr", action="store_true")
+    p_batch.add_argument("--bundle-dir", default=None, help="Optional DSH batch mount folder after export.")
+    p_batch.set_defaults(func=cmd_batch_run)
 
     return parser
 

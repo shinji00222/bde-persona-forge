@@ -14,6 +14,20 @@
 - `data/`、`outputs/`、`.env`、`*.jsonl`、`*.parquet`、`*.csv` 已全部加入 `.gitignore`；
 - `personas/*` 默认忽略，仓库仅保留通用模板 `personas/_template/persona.yaml`。
 
+## 安装方式（核心与多模态可分开装）
+
+只洗文本/字幕/JSONL，装核心版就行，不带显卡和音频依赖：
+
+```powershell
+pip install -e .
+```
+
+如果需要直接吃音视频或 B 站/播客链接（本地 0 Token 跑 FunASR 语音转写 + CAM++ 声纹分离），再按需加装 `[media]` 和系统 `ffmpeg`（可以装在本机，也可以单独装在 WSL 显卡环境里用 `--runtime wsl` 调用）：
+
+```bash
+pip install -e ".[media]"
+```
+
 ## 快速开始
 
 ```powershell
@@ -34,6 +48,9 @@ $env:PYTHONPATH = "src;.venv\Lib\site-packages"
 python -m bde_persona_forge ui
 
 # 方式二：CLI 分步执行
+# （可选）先把 media_sources.yaml 里的音视频/字幕转成带说话人隔离的 media.jsonl（0 Token）
+python -m bde_persona_forge ingest-media --persona my-persona
+
 # 拉取与确定性双轨清洗（主语料 + micro_reactions 微反应池）
 python -m bde_persona_forge fetch --persona my-persona
 python -m bde_persona_forge clean --persona my-persona
@@ -44,14 +61,18 @@ python -m bde_persona_forge extract --persona my-persona --max-docs 3
 
 # 导出 BDES System Prompt、Markdown 情景记忆（可直接同步给 dsh-persona-continuity）与评测集
 python -m bde_persona_forge export --persona my-persona
+
+# 多角色批量执行，并汇总到同一个父目录供 dsh-persona-twin 一键「批量挂载父目录」
+python -m bde_persona_forge batch-run --all --stages ingest-media,fetch,clean,split
+python -m bde_persona_forge bundle-dsh --all --out outputs/dsh-batch
 ```
 
 ## 项目结构
 
 - `src/bde_persona_forge/cli.py` 提供命令行入口，`web/` 提供本地网页和 HTTP 接口。
-- `adapters/` 接入各类语料源。`pipeline/workflow.py` 提供两个入口共用的拉取、清洗和切分流程，`pipeline/extract.py` 和 `pipeline/export.py` 负责抽取与导出。
-- `personas/_template/` 提供人物配置模板。本地 `data/<persona>/` 的阶段目录按处理顺序编号，导出结果在 `05-exports/`。
-- `tests/test_pipeline.py` 覆盖数据处理和产物，`tests/test_web.py` 覆盖本地 Web 接口和两种入口的流程一致性。
+- `adapters/` 接入各类语料源。`pipeline/workflow.py` 提供两个入口共用的拉取、清洗和切分流程，`pipeline/media_ingest.py` 与 `pipeline/wsl_asr_worker.py` 负责可选的 0 Token 音视频预处理，`pipeline/batch.py` 负责多角色批跑与导出打包，`pipeline/extract.py` 和 `pipeline/export.py` 负责抽取与导出。
+- `personas/_template/` 提供人物与媒体清单配置模板（`persona.yaml`、`media_sources.yaml`）。本地 `data/<persona>/` 的阶段目录按处理顺序编号，导出结果在 `05-exports/`。
+- `tests/` 覆盖流水线、多模态预处理、批处理打包和本地 Web 接口一致性。
 
 ## 运行测试
 
