@@ -256,3 +256,29 @@ def test_offline_ingest_fetch_clean_split_and_batch_bundle(tmp_path: Path) -> No
     b_only = bundle_for_dsh(tmp_path, ["dr-alpha", "missing-id"], tmp_path / "b2")
     assert [x["persona_id"] for x in b_only["bundled"]] == ["dr-alpha"]
     assert b_only["skipped"][0]["persona_id"] == "missing-id"
+
+
+def test_extract_batches_short_interview_turns_without_context_leak() -> None:
+    from bde_persona_forge.pipeline.extract import _prepare_work_units
+    from bde_persona_forge.schemas import CleanedRecord
+
+    recs = [
+        CleanedRecord(
+            doc_id=f"d{i}",
+            persona_id="dr-alpha",
+            source_id="local-media",
+            content_kind="interview",
+            event_group="local-media:media:ep01",
+            event_date="2024-06-01",
+            title=f"访谈 #{i}",
+            context=f"患者问题{i}：能不能不吃药？",
+            text=f"医生回答{i}：高血压停药必须由心内科医生评估。",
+            word_count=20,
+        )
+        for i in range(1, 5)
+    ]
+    units = _prepare_work_units(recs)
+    assert len(units) == 1
+    assert "医生回答1" in units[0]["text"] and "医生回答4" in units[0]["text"]
+    assert "患者问题1" not in units[0]["text"]
+    assert "患者问题1" in units[0]["context_notes"]

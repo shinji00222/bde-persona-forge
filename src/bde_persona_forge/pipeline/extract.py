@@ -78,6 +78,7 @@ def _prepare_work_units(
       to cut API calls and token overhead by ~20x while keeping per-post dates intact.
     """
     filtered = [r for r in records if (r.event_date if require_date else True)]
+    order_map = {id(r): idx for idx, r in enumerate(filtered)}
     long_form = sorted(
         [r for r in filtered if r.content_kind != "social"],
         key=lambda r: -r.word_count,
@@ -91,7 +92,64 @@ def _prepare_work_units(
         socials = [r for r in combined if r.content_kind == "social"]
 
     units: list[dict[str, Any]] = []
+    # Group short interview/document turns sharing the same event_group into ~4500-char batches
+    # (cuts LLM API calls by ~5-10x while keeping target verbatim text strictly separate from context).
+    long_by_group: dict[str, list[CleanedRecord]] = defaultdict(list)
+    solo_long: list[CleanedRecord] = []
     for rec in long_form:
+        if len(rec.text) < 2000:
+            long_by_group[rec.event_group].append(rec)
+        else:
+            solo_long.append(rec)
+    for gid, grecs in long_by_group.items():
+        if len(grecs) == 1:
+            solo_long.append(grecs[0])
+            continue
+        grecs.sort(key=lambda r: order_map.get(id(r), 0))
+        buf_text: list[str] = []
+        buf_ctx: list[str] = []
+        buf_len = 0
+        batch_idx = 0
+        latest_date = "unknown"
+        for rec in grecs:
+            d = rec.event_date or "unknown"
+            if d != "unknown":
+                latest_date = d
+            entry = rec.text
+            if buf_text and buf_len + len(entry) > 4500:
+                units.append(
+                    {
+                        "unit_id": f"{gid}:lb{batch_idx}",
+                        "source": grecs[0].title or grecs[0].source_id,
+                        "event_group": gid,
+                        "event_date": latest_date,
+                        "doc_intro": "",
+                        "context_notes": "\n".join(buf_ctx),
+                        "text": "\n\n".join(buf_text),
+                    }
+                )
+                buf_text = []
+                buf_ctx = []
+                buf_len = 0
+                batch_idx += 1
+            if rec.context:
+                buf_ctx.append(f"- {rec.context[:240]}")
+            buf_text.append(entry)
+            buf_len += len(entry) + 2
+        if buf_text:
+            units.append(
+                {
+                    "unit_id": f"{gid}:lb{batch_idx}",
+                    "source": grecs[0].title or grecs[0].source_id,
+                    "event_group": gid,
+                    "event_date": latest_date,
+                    "doc_intro": "",
+                    "context_notes": "\n".join(buf_ctx),
+                    "text": "\n\n".join(buf_text),
+                }
+            )
+
+    for rec in solo_long:
         chunks = chunk_text(rec.text)
         doc_intro = re.sub(r"\s+", " ", rec.text[:360]).strip() if len(chunks) > 1 else ""
         for idx, ch in enumerate(chunks):
@@ -102,6 +160,7 @@ def _prepare_work_units(
                     "event_group": rec.event_group,
                     "event_date": rec.event_date or "unknown",
                     "doc_intro": doc_intro,
+                    "context_notes": rec.context or "",
                     "text": ch,
                 }
             )
@@ -197,12 +256,17 @@ def extract_episodic_memories(
             if u.get("doc_intro")
             else ""
         )
+        ctx_line = (
+            f"Interviewer/patient prompts (context only; NEVER quote as target's evidence):\n{u['context_notes']}\n"
+            if u.get("context_notes")
+            else ""
+        )
         user_prompt = (
             f"Target person: {persona.display_name} (aliases: {', '.join(persona.aliases)})\n"
             f"Native language: {persona.native_language} (write 'topic' and 'stance_summary' strictly in this native language; keep 'evidence' verbatim in the passage's original language)\n"
             f"Source: {u['source']}\n"
             f"Fallback event_date: {u['event_date']}\n"
-            f"{intro_line}\n"
+            f"{intro_line}{ctx_line}\n"
             f"Passage:\n{u['text']}"
         )
         return u, llm.chat_json(_MEMORY_SYSTEM_PROMPT, user_prompt, temperature=0.1)
@@ -484,12 +548,17 @@ def extract_eval_items(
             if u.get("doc_intro")
             else ""
         )
+        ctx_line = (
+            f"Interviewer/patient prompts (context only; target replies are in Passage):\n{u['context_notes']}\n"
+            if u.get("context_notes")
+            else ""
+        )
         user_prompt = (
             f"Target person: {persona.display_name}\n"
             f"Native language: {persona.native_language} (write BOTH 'question' and 'ground_truth' strictly in this native language, addressing the person directly in second person)\n"
             f"Source: {u['source']}\n"
             f"Event date: {u['event_date']}\n"
-            f"{intro_line}\n"
+            f"{intro_line}{ctx_line}\n"
             f"Passage:\n{u['text']}"
         )
         return u, llm.chat_json(_EVAL_SYSTEM_PROMPT, user_prompt, temperature=0.2)
