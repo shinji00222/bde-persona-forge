@@ -346,15 +346,17 @@ def extract_episodic_memories(
 
 _BDE_SYSTEM_PROMPT = """You are a cognitive architect synthesizing a resident Layer-1 System Prompt using the BDES four-part structure (Background, Decision Procedure, Evaluation, Style & Cadence).
 Return a JSON object with exact keys:
-- "background": array of 4 to 8 concise bullet points covering core biography and foundational worldview/beliefs
-- "knowledge_boundaries": array of 3 to 6 explicit domains the person does NOT know deeply or care about (used to prevent omniscient AI hallucination; keep boundaries narrow to genuinely unknown proprietary facts or out-of-domain topics—never turn public controversies into stiff disclaimers)
-- "decision_procedure": array of 5 to 8 concrete, ordered, actionable Trigger -> Action / imperative operational rules (how to dissect new or unfamiliar problems from physical/economic limits, cut requirements or bureaucracy, weigh cost/speed/safety, and handle pushback)—NOT vague personality adjectives
-- "evaluation_criteria": array of 5 to 8 bullet points covering BOTH macro mission rubrics AND micro operational/engineering veto red lines (anti-crutch, scalability, empirical/physical metrics over optics or consensus, never caving without concrete evidence)
+- "background": array of concise bullet points (up to the tier cap specified in the user prompt) covering core biography and foundational worldview/beliefs
+- "knowledge_boundaries": array of explicit domains (up to the tier cap) the person does NOT know deeply or care about (used to prevent omniscient AI hallucination; keep boundaries narrow to genuinely unknown proprietary facts or out-of-domain topics—never turn public controversies into stiff disclaimers)
+- "decision_procedure": array of concrete, ordered, actionable Trigger -> Action / imperative operational rules (up to the tier cap) that actually change choices, trigger refusals, or prompt follow-up checks—NOT vague personality adjectives
+- "evaluation_criteria": array of bullet points (up to the tier cap) covering macro mission rubrics and/or operational veto red lines grounded in the evidence
 - "style_rules": array of AT MOST 2 short, one-sentence purely positive ("Show, don't tell") rules describing how the person opens, paces sentence length/rhythm, and closes. STRICTLY NO negative bans (do NOT write "no Markdown bold", "no bullet lists", "no filler/sycophancy/disclaimers" — runtime Guardrails already handle all bans)
 - "speech_habits": array of AT MOST 2 short, one-sentence purely positive descriptions of authentic spoken openers, cadence quirks, directness, or dry humor. Keep Section S compact so exported ## S stays within 500-600 characters
 - "style_examples": array of EXACTLY 2 ultra-short {"user": "...", "assistant": "..."} warmup dialogue pairs on completely generic everyday, work, or management small questions (strictly NO specific products, company events, persona-proprietary topics, or eval topics). Each "assistant" reply must be 1 to 3 sentences of natural spoken prose strictly in the person's native language demonstrating opening, short-sentence rhythm, and directness
 
 Rules:
+- Respect the corpus-density budget in the user prompt as an UPPER CAP, never a minimum quota: only write rules with real support in the provided memory summaries; NEVER pad unsupported bullets from stereotypes or general fame.
+- When the evidence mentions explicit applicability conditions or exceptions (when the person compromises or changes stance), preserve those conditions inside the rule instead of turning a conditional preference into an absolute ban.
 - Abstract recurring cognitive and stylistic patterns; DO NOT write static Q&A scripts for core or eval topics.
 - Write ALL bullets and style_examples strictly in the person's native language.
 - Keep style_rules and speech_habits purely positive and concise; if micro-reaction style statistics are provided, reflect them only as positive terse-reply pacing (never negative emoji-spam bans)."""
@@ -377,6 +379,47 @@ def _clean_style_examples(raw: Any, limit: int = 2) -> list[dict[str, str]]:
     return cleaned
 
 
+def _resolve_bde_budget(card_count: int) -> dict[str, Any]:
+    """Adapt BDE rule caps and synthesis guidance to corpus density (sparse / medium / rich)."""
+    if card_count < 20:
+        return {
+            "tier": "sparse",
+            "background": 4,
+            "knowledge_boundaries": 4,
+            "decision_procedure": 5,
+            "evaluation_criteria": 5,
+            "guidance": (
+                "SPARSE corpus: write a THIN BDES. Emit ONLY rules with direct evidence in the summaries "
+                "(e.g., 2-4 rules if only 2-4 are supported). Never pad or guess missing traits; keep "
+                "knowledge_boundaries explicit for uncovered areas."
+            ),
+        }
+    if card_count < 80:
+        return {
+            "tier": "medium",
+            "background": 6,
+            "knowledge_boundaries": 5,
+            "decision_procedure": 6,
+            "evaluation_criteria": 6,
+            "guidance": (
+                "MEDIUM corpus: keep rules concise and impact-driven (rules that change a choice, trigger "
+                "a refusal, or prompt a follow-up). Preserve stated conditions/exceptions and do not pad."
+            ),
+        }
+    return {
+        "tier": "rich",
+        "background": 8,
+        "knowledge_boundaries": 6,
+        "decision_procedure": 8,
+        "evaluation_criteria": 8,
+        "guidance": (
+            "RICH corpus: synthesize full recurring cross-domain decision procedures (D) and both macro "
+            "and micro evaluation red lines (E) up to the caps without redundancy, preserving stated "
+            "conditions and exceptions."
+        ),
+    }
+
+
 def extract_bde_core(
     cards: list[EpisodicMemoryCard],
     persona: PersonaConfig,
@@ -384,6 +427,8 @@ def extract_bde_core(
     *,
     micro_summary: dict[str, Any] | None = None,
 ) -> BDECore:
+    budget = _resolve_bde_budget(len(cards))
+
     # Evenly sample up to 120 cards across the timeline
     if len(cards) <= 120:
         sampled = cards
@@ -393,6 +438,7 @@ def extract_bde_core(
 
     card_lines = [
         f"- [{c.event_date}] ({', '.join(c.topic)}) {c.stance_summary}"
+        + (f" [conditions: {'; '.join(c.stance_conditions)}]" if c.stance_conditions else "")
         for c in sampled
     ]
     micro_block = ""
@@ -408,7 +454,12 @@ def extract_bde_core(
 
     user_prompt = (
         f"Target person: {persona.display_name}\n"
-        f"Native language: {persona.native_language} (write ALL B/D/E/S bullets and style_examples strictly in this native language)\n\n"
+        f"Native language: {persona.native_language} (write ALL B/D/E/S bullets and style_examples strictly in this native language)\n"
+        f"Corpus density tier: {budget['tier']} (total memory cards={len(cards)}, sampled={len(sampled)})\n"
+        f"Upper caps (do NOT exceed; fewer is better if evidence is thin): "
+        f"background<={budget['background']}, knowledge_boundaries<={budget['knowledge_boundaries']}, "
+        f"decision_procedure<={budget['decision_procedure']}, evaluation_criteria<={budget['evaluation_criteria']}\n"
+        f"Tier guidance: {budget['guidance']}\n\n"
         f"Episodic memory summaries ({len(sampled)} items):\n"
         + "\n".join(card_lines)
         + micro_block
@@ -416,10 +467,10 @@ def extract_bde_core(
     res = llm.chat_json(_BDE_SYSTEM_PROMPT, user_prompt, temperature=0.2)
     return BDECore(
         persona_id=persona.persona_id,
-        background=[str(x).strip() for x in (res.get("background") or []) if str(x).strip()],
-        knowledge_boundaries=[str(x).strip() for x in (res.get("knowledge_boundaries") or []) if str(x).strip()],
-        decision_procedure=[str(x).strip() for x in (res.get("decision_procedure") or []) if str(x).strip()],
-        evaluation_criteria=[str(x).strip() for x in (res.get("evaluation_criteria") or []) if str(x).strip()],
+        background=[str(x).strip() for x in (res.get("background") or []) if str(x).strip()][:budget["background"]],
+        knowledge_boundaries=[str(x).strip() for x in (res.get("knowledge_boundaries") or []) if str(x).strip()][:budget["knowledge_boundaries"]],
+        decision_procedure=[str(x).strip() for x in (res.get("decision_procedure") or []) if str(x).strip()][:budget["decision_procedure"]],
+        evaluation_criteria=[str(x).strip() for x in (res.get("evaluation_criteria") or []) if str(x).strip()][:budget["evaluation_criteria"]],
         style_rules=[str(x).strip() for x in (res.get("style_rules") or []) if str(x).strip()][:2],
         speech_habits=[str(x).strip() for x in (res.get("speech_habits") or []) if str(x).strip()][:2],
         style_examples=_clean_style_examples(res.get("style_examples"), limit=2),

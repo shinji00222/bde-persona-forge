@@ -1438,3 +1438,57 @@ def test_clean_deduplicates_cross_source_interview_title_and_eval_passes_doc_int
     units = _prepare_work_units([long_doc])
     assert len(units) >= 2
     assert "Demo Person, Alice, and Bob" in units[1]["doc_intro"]
+
+
+def test_extract_bde_core_adapts_budget_to_sparse_vs_rich_corpus_and_passes_conditions():
+    from bde_persona_forge.pipeline.extract import _resolve_bde_budget, extract_bde_core
+
+    assert _resolve_bde_budget(5)["tier"] == "sparse"
+    assert _resolve_bde_budget(40)["tier"] == "medium"
+    assert _resolve_bde_budget(120)["tier"] == "rich"
+
+    persona = PersonaConfig(persona_id="demo", display_name="Demo Person")
+    seen_prompts: list[str] = []
+
+    class _VerboseBdeLLM:
+        def chat_json(self, system_prompt: str, user_prompt: str, *, temperature: float = 0.2):
+            seen_prompts.append(user_prompt)
+            return {
+                "background": [f"bg-{i}" for i in range(10)],
+                "knowledge_boundaries": [f"kb-{i}" for i in range(10)],
+                "decision_procedure": [f"d-{i}" for i in range(10)],
+                "evaluation_criteria": [f"e-{i}" for i in range(10)],
+                "style_rules": ["Direct opening."],
+                "speech_habits": ["Short sentences."],
+                "style_examples": [],
+            }
+
+    sparse_cards = [
+        EpisodicMemoryCard(
+            id=f"c-{i}",
+            persona_id="demo",
+            event_date="2025-01-01",
+            topic=["work"],
+            stance_summary="Refuses chronic weekend overtime.",
+            evidence="I will not do chronic weekend overtime.",
+            source="blog",
+            event_group="blog:1",
+            stance_conditions=["except short two-week launch sprints"],
+        )
+        for i in range(4)
+    ]
+    sparse_bde = extract_bde_core(sparse_cards, persona, _VerboseBdeLLM())
+    assert len(sparse_bde.background) == 4
+    assert len(sparse_bde.knowledge_boundaries) == 4
+    assert len(sparse_bde.decision_procedure) == 5
+    assert len(sparse_bde.evaluation_criteria) == 5
+    assert "Corpus density tier: sparse" in seen_prompts[0]
+    assert "except short two-week launch sprints" in seen_prompts[0]
+
+    rich_cards = [sparse_cards[0].model_copy(update={"id": f"r-{i}"}) for i in range(90)]
+    rich_bde = extract_bde_core(rich_cards, persona, _VerboseBdeLLM())
+    assert len(rich_bde.background) == 8
+    assert len(rich_bde.knowledge_boundaries) == 6
+    assert len(rich_bde.decision_procedure) == 8
+    assert len(rich_bde.evaluation_criteria) == 8
+    assert "Corpus density tier: rich" in seen_prompts[1]
