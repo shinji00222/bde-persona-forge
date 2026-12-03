@@ -236,6 +236,21 @@ def run_job(job_path: Path, *, force: bool = False, skip_download: bool = False)
     import torch
     from funasr import AutoModel
 
+    # Work around FunASR + umap-learn>=0.6 TypeError when >2048 speaker segments pass a torch.Tensor.
+    try:
+        from funasr.models.campplus.cluster_backend import UmapHdbscan
+
+        _orig_umap_call = UmapHdbscan.__call__
+
+        def _numpy_safe_umap_call(self: Any, X: Any) -> Any:
+            if hasattr(X, "detach"):
+                X = X.detach().cpu().numpy()
+            return _orig_umap_call(self, X)
+
+        UmapHdbscan.__call__ = _numpy_safe_umap_call  # type: ignore[method-assign]
+    except Exception:
+        pass
+
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
     print(f"[wsl-asr] loading FunASR paraformer-zh + cam++ on {device}...")
     asr_model = AutoModel(
