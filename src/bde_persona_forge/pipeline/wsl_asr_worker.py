@@ -10,12 +10,21 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
 
 
+def _ensure_venv_bin_on_path() -> None:
+    venv_bin = str(Path(sys.executable).resolve().parent)
+    current = os.environ.get("PATH", "")
+    if venv_bin not in current.split(os.pathsep):
+        os.environ["PATH"] = f"{venv_bin}{os.pathsep}{current}" if current else venv_bin
+
+
 def _require_tools(need_download: bool) -> None:
+    _ensure_venv_bin_on_path()
     missing_sys: list[str] = []
     if not shutil.which("ffmpeg"):
         missing_sys.append("ffmpeg")
