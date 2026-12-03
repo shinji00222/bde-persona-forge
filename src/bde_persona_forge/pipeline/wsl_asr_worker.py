@@ -17,16 +17,29 @@ from typing import Any
 
 
 def _ensure_venv_bin_on_path() -> None:
-    venv_bin = str(Path(sys.executable).resolve().parent)
-    current = os.environ.get("PATH", "")
-    if venv_bin not in current.split(os.pathsep):
+    # Do NOT resolve sys.executable, which is often a symlink to /usr/bin/python3.
+    venv_bin = str(Path(sys.executable).parent)
+    if venv_bin and venv_bin not in os.environ.get("PATH", "").split(os.pathsep):
+        current = os.environ.get("PATH", "")
         os.environ["PATH"] = f"{venv_bin}{os.pathsep}{current}" if current else venv_bin
+
+
+def _find_ffmpeg() -> str | None:
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    try:
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
 
 
 def _require_tools(need_download: bool) -> None:
     _ensure_venv_bin_on_path()
     missing_sys: list[str] = []
-    if not shutil.which("ffmpeg"):
+    if not _find_ffmpeg():
         missing_sys.append("ffmpeg")
     if need_download and not shutil.which("yt-dlp"):
         # Also allow `python -m yt_dlp` inside the venv.
@@ -95,8 +108,9 @@ def _download_audio(url: str, audio_dir: Path, item_id: str) -> tuple[Path, dict
 
 
 def _to_mono_16k_wav(src: Path, dst: Path) -> Path:
+    ffmpeg_exe = _find_ffmpeg() or "ffmpeg"
     cmd = [
-        "ffmpeg",
+        ffmpeg_exe,
         "-y",
         "-loglevel",
         "error",
