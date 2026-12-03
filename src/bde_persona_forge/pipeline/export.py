@@ -338,6 +338,7 @@ def render_memory_markdown(card: EpisodicMemoryCard, native_language: str = "en"
         f"topic: [{topics_yaml}]",
         f"source: {json.dumps(card.source, ensure_ascii=False)}",
         f"eventGroup: {json.dumps(card.event_group, ensure_ascii=False)}",
+        f"memoryType: {json.dumps(card.memory_type, ensure_ascii=False)}",
     ]
     if card.stance_question:
         frontmatter_lines.append(f"stanceQuestion: {json.dumps(card.stance_question, ensure_ascii=False)}")

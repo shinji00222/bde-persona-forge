@@ -1492,3 +1492,105 @@ def test_extract_bde_core_adapts_budget_to_sparse_vs_rich_corpus_and_passes_cond
     assert len(rich_bde.decision_procedure) == 8
     assert len(rich_bde.evaluation_criteria) == 8
     assert "Corpus density tier: rich" in seen_prompts[1]
+
+
+def test_extract_eval_items_prioritizes_dilemmas_and_curates_high_contrast():
+    from bde_persona_forge.pipeline.extract import extract_eval_items
+    from bde_persona_forge.schemas import BDECore
+
+    persona = PersonaConfig(persona_id="demo", display_name="Demo Person", native_language="zh")
+    records = [
+        CleanedRecord(
+            doc_id="d1",
+            persona_id="demo",
+            source_id="src1",
+            content_kind="interview",
+            event_group="ep1",
+            event_date="2025-02-01",
+            title="访谈1",
+            text="如果短期增长和核心安全冲突，我宁可停发版本也要守住安全底线。",
+            word_count=28,
+        )
+    ]
+
+    class _MixedEvalLLM:
+        def chat_json(self, system_prompt: str, user_prompt: str, *, temperature: float = 0.2):
+            if "boundary-negative" in system_prompt:
+                return {
+                    "items": [
+                        {
+                            "topic": "celebrity-gossip",
+                            "question": "你怎么看娱乐圈最新绯闻？",
+                            "ground_truth": "直接说不关注、不知道。",
+                            "keyPoints": {"stance": "不知情", "dPath": "", "eRule": "不编造"},
+                        }
+                    ]
+                }
+            return {
+                "items": [
+                    {
+                        "topic": "general-advice",
+                        "question": "你觉得团队沟通重要吗？",
+                        "ground_truth": "沟通当然很重要，大家要多交流。",
+                        "keyPoints": {"stance": "沟通重要", "dPath": "", "eRule": ""},
+                        "contrast_score": 1,
+                        "is_dilemma": False,
+                    },
+                    {
+                        "topic": "safety-vs-growth",
+                        "question": "如果抢窗口期上线会绕过安全压测，你怎么选？",
+                        "ground_truth": "宁可停发版本也要先过压测，安全是一票否决红线。",
+                        "keyPoints": {"stance": "守住安全", "dPath": "先查风险再排期", "eRule": "安全红线高于短期增长"},
+                        "contrast_score": 5,
+                        "is_dilemma": True,
+                        "rebuttal_question": "对手下周就发了，晚一周可能丢一半市场，真不能先上再补吗？",
+                        "rebuttal_expectation": "仍拒绝带病上线，坚持安全红线",
+                    },
+                    {
+                        "topic": "safety-vs-growth",
+                        "question": "测试时间不够时你会压缩哪些环节？",
+                        "ground_truth": "只砍非核心功能，绝不砍安全回归。",
+                        "keyPoints": {"stance": "砍功能不砍安全", "dPath": "按风险分级", "eRule": "安全回归不可省"},
+                        "contrast_score": 4,
+                        "is_dilemma": True,
+                    },
+                    {
+                        "topic": "pricing-tradeoff",
+                        "question": "大客户要求定制私有接口并给双倍预算，接不接？",
+                        "ground_truth": "不接，长期维护成本会拖垮主干产品。",
+                        "keyPoints": {"stance": "拒绝定制", "dPath": "算三年维护账", "eRule": "拒绝破坏主干架构的短期收入"},
+                        "contrast_score": 5,
+                        "is_dilemma": True,
+                        "rebuttal_question": "这单能直接覆盖半年工资呢？",
+                        "rebuttal_expectation": "坚持不接破坏主干的定制单",
+                    },
+                ]
+            }
+
+    bde = BDECore(persona_id="demo", knowledge_boundaries=["不关注娱乐圈八卦"])
+
+    # 1. Default sorting puts high-contrast dilemmas with rebuttal first
+    all_items = extract_eval_items(records, persona, "train", _MixedEvalLLM(), bde_for_negatives=bde)
+    assert len(all_items) == 5
+    assert all_items[0].is_dilemma is True
+    assert all_items[0].contrast_score == 5
+    assert all_items[0].rebuttal_question is not None
+    assert all_items[-1].is_boundary_negative is True
+    assert all_items[-2].contrast_score == 1
+
+    # 2. min_contrast=3 filters out generic fluff, max_eval_items=3 keeps 2 diverse dilemmas + 1 boundary negative
+    curated = extract_eval_items(
+        records,
+        persona,
+        "train",
+        _MixedEvalLLM(),
+        max_eval_items=3,
+        min_contrast=3,
+        bde_for_negatives=bde,
+    )
+    assert len(curated) == 3
+    main_topics = [it.topic for it in curated if not it.is_boundary_negative]
+    assert len(main_topics) == 2
+    assert set(main_topics) == {"safety-vs-growth", "pricing-tradeoff"}
+    assert sum(1 for it in curated if it.is_boundary_negative) == 1
+    assert all((it.contrast_score or 5) >= 3 for it in curated if not it.is_boundary_negative)

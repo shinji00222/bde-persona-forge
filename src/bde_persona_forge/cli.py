@@ -78,6 +78,8 @@ def cmd_extract(args: argparse.Namespace) -> int:
         stage=args.stage,
         max_docs=args.max_docs,
         max_chunks=args.max_chunks,
+        max_eval_items=args.max_eval_items,
+        min_contrast=args.min_contrast,
     )
     print(f"[extract] finished stage={args.stage} -> {data_dir / '04-extracted'}")
     print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -235,6 +237,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_extract.add_argument("--max-docs", type=int, default=None, help="Limit documents per split (great for low-cost dry-run).")
     p_extract.add_argument("--max-chunks", type=int, default=None, help="Limit total LLM chunks per split.")
+    p_extract.add_argument("--max-eval-items", type=int, default=None, help="Curate train/holdout to top-N highest-signal dilemma/contrast QA items.")
+    p_extract.add_argument("--min-contrast", type=int, default=None, choices=[1, 2, 3, 4, 5], help="Filter out generic eval QA items below this 1-5 contrast score.")
     p_extract.add_argument("--base-url", default=None, help="Override LLM_BASE_URL (default: https://api.deepseek.com/v1).")
     p_extract.add_argument("--model", default=None, help="Override LLM_MODEL (default: deepseek-chat).")
     p_extract.set_defaults(func=cmd_extract)

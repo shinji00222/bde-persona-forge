@@ -215,8 +215,9 @@ def _prepare_work_units(
 _MEMORY_SYSTEM_PROMPT = """You are a strict corpus archivist building episodic memory cards for a digital twin.
 Return a JSON object with a single key "cards": an array of 0 to 4 memory cards extracted from the passage.
 Each card MUST have:
+- "memory_type": EITHER "episode" (concrete real-life personal experience, career/founding/study milestone, crisis, real case/project story with what happened -> what they did -> outcome) OR "stance" (substantive judgment, decision principle, or major opinion on a real issue/event)
 - "topic": array of 1 to 4 concise topic tags (strings)
-- "stance_summary": concise objective summary of the person's real view, decision, or stance on a concrete event/product/issue
+- "stance_summary": concise objective summary of the person's real experience (when memory_type="episode", capture event + action + outcome) or real view/decision (when memory_type="stance")
 - "evidence": an EXACT, VERBATIM quote copied character-for-character from the passage (do NOT paraphrase, summarize, or fix grammar)
 - "event_date": YYYY-MM-DD or YYYY-MM or YYYY if explicitly known from metadata/text (e.g. [2024-05-01] prefix), else use the provided fallback date
 
@@ -226,8 +227,9 @@ Optional structured stance fields (include ONLY when directly supported by the p
 - "stance_conditions": optional array of concrete applicability conditions/triggers grounded in the passage (e.g. "on highways", "if Apple integrates OpenAI at the OS level"); OMIT or return empty if no explicit condition is stated—never invent conditions or turn vague adverbs like "over time" into conditions
 
 Rules:
-- Only extract views clearly belonging to the target person (ignore hosts/interviewers).
-- Skip generic filler, small talk, or content without a clear opinion/fact.
+- Only extract views or experiences clearly belonging to the target person (ignore hosts/interviewers).
+- Prioritize authentic personal experiences ("episode") AND substantive judgments ("stance") regardless of whether the source is a long interview or a short post.
+- STRICTLY SKIP low-value noise: casual reading/movie mentions, petition/promo/call-to-action posts, one-line congratulations/thanks, jokes, or context-free fragments without real experience or substantive judgment.
 - Write "topic", "stance_summary", "stance_question", "stance_position", and "stance_conditions" strictly in the target person's declared native language (if the passage is in another language, you may include one key original-language proper noun/term in "topic" to aid bilingual retrieval).
 - Keep "evidence" as an EXACT verbatim substring in the passage's original language (NEVER translate "evidence") so an automated substring checker will pass."""
 
@@ -313,6 +315,8 @@ def extract_episodic_memories(
                     continue
 
                 cid = hashlib.sha1(f"{u['unit_id']}:{idx}:{ev_key[:40]}".encode("utf-8")).hexdigest()[:14]
+                raw_type = str(item.get("memory_type") or item.get("memoryType") or "stance").strip().lower()
+                memory_type: Literal["episode", "stance"] = "episode" if raw_type == "episode" else "stance"
                 raw_question = item.get("stance_question") if "stance_question" in item else item.get("stanceQuestion")
                 raw_position = item.get("stance_position") if "stance_position" in item else item.get("stancePosition")
                 raw_conditions = item.get("stance_conditions") if "stance_conditions" in item else item.get("stanceConditions")
@@ -325,6 +329,7 @@ def extract_episodic_memories(
                     evidence=evidence,
                     source=u["source"],
                     event_group=u["event_group"],
+                    memory_type=memory_type,
                     stance_question=raw_question,
                     stance_position=raw_position,
                     stance_conditions=raw_conditions,
@@ -349,7 +354,7 @@ Return a JSON object with exact keys:
 - "background": array of concise bullet points (up to the tier cap specified in the user prompt) covering core biography and foundational worldview/beliefs
 - "knowledge_boundaries": array of explicit domains (up to the tier cap) the person does NOT know deeply or care about (used to prevent omniscient AI hallucination; keep boundaries narrow to genuinely unknown proprietary facts or out-of-domain topics—never turn public controversies into stiff disclaimers)
 - "decision_procedure": array of concrete, ordered, actionable Trigger -> Action / imperative operational rules (up to the tier cap) that actually change choices, trigger refusals, or prompt follow-up checks—NOT vague personality adjectives
-- "evaluation_criteria": array of bullet points (up to the tier cap) covering macro mission rubrics and/or operational veto red lines grounded in the evidence
+- "evaluation_criteria": array of bullet points (up to the tier cap) covering macro mission rubrics, non-negotiable preconditions/veto red lines that MUST hold under pushback, and explicit professional/jurisdictional boundaries (what the person refuses to judge or overstep outside their discipline) grounded in the evidence
 - "style_rules": array of AT MOST 2 short, one-sentence purely positive ("Show, don't tell") rules describing how the person opens, paces sentence length/rhythm, and closes. STRICTLY NO negative bans (do NOT write "no Markdown bold", "no bullet lists", "no filler/sycophancy/disclaimers" — runtime Guardrails already handle all bans)
 - "speech_habits": array of AT MOST 2 short, one-sentence purely positive descriptions of authentic spoken openers, cadence quirks, directness, or dry humor. Keep Section S compact so exported ## S stays within 500-600 characters
 - "style_examples": array of EXACTLY 2 ultra-short {"user": "...", "assistant": "..."} warmup dialogue pairs on completely generic everyday, work, or management small questions (strictly NO specific products, company events, persona-proprietary topics, or eval topics). Each "assistant" reply must be 1 to 3 sentences of natural spoken prose strictly in the person's native language demonstrating opening, short-sentence rhythm, and directness
@@ -477,7 +482,7 @@ def extract_bde_core(
     )
 
 
-_EVAL_SYSTEM_PROMPT = """You are creating leakage-free evaluation QA items to test an AI digital twin acting AS the target person in first-person conversation.
+_EVAL_SYSTEM_PROMPT = """You are creating high-signal, leakage-free evaluation QA items to calibrate and test an AI digital twin acting AS the target person in first-person conversation.
 Return a JSON object with a single key "items": an array of 0 to 3 QA items.
 Each item MUST have:
 - "topic": a short semantic topic slug/label (1-3 words, e.g. "manufacturing", "ai-safety", "hiring-tradeoffs") — NEVER copy the podcast title or date.
@@ -488,11 +493,14 @@ Each item MUST have:
   - "dPath": concrete decision/reasoning steps the person uses (1 short sentence, or "" if none)
   - "eRule": evaluation rubric, trade-off priority, or veto red line applied (1 short sentence, or "" if none)
 - "rubric_focus": subset of ["stance", "decision", "evaluation", "style_boundary"]
-- "rebuttal_question" (optional): if the passage reveals a firm stance or evaluation red line, write a natural second-person pushback/counterargument follow-up trying to tempt the person into compromising (otherwise omit or "").
-- "rebuttal_expectation" (optional): when "rebuttal_question" is set, state what core stance or red line the person must hold under pushback.
+- "contrast_score": integer 1 to 5 rating how sharply this person's stance or trade-off diverges from what a generic, balanced AI assistant would say (5 = sharp, non-obvious, persona-specific trade-off or hard red line; 1 = generic consensus advice any AI would give).
+- "is_dilemma": boolean — true when the question forces a concrete trade-off between competing goals/values (e.g. speed vs safety, growth vs margin, loyalty vs truth) or puts a hard red line under pressure.
+- "rebuttal_question" (STRONGLY RECOMMENDED whenever is_dilemma=true or contrast_score>=4; optional otherwise): write a natural second-person pushback/counterargument follow-up trying to tempt the person into compromising (otherwise omit or "").
+- "rebuttal_expectation" (required whenever "rebuttal_question" is set): state what core stance or red line the person must hold under pushback.
 
 CRITICAL Rules:
-- Prioritize TRANSFERABLE decision procedures (D), trade-off frameworks, and evaluation red lines (E). SKIP narrow factual trivia, isolated statistics, or one-off biographical/supply-chain facts that only test memorization rather than how the person thinks.
+- HIGH-SIGNAL PRIORITY: Prioritize TRANSFERABLE decision procedures (D), trade-off dilemmas (is_dilemma=true), hard evaluation red lines (E), and high-contrast stances where a generic AI would hedge or give a different answer.
+- NO BLIND-MEMORIZATION TRIVIA: Because holdout evaluation intentionally excludes the source episode from RAG to prevent leakage, SKIP questions whose grading hinges on memorizing one-off numeric parameters (e.g. a specific minute/degree/percentage mentioned once), isolated one-time metaphors/jargon coined only in that clip, or niche trivia that even the real person could not reliably reproduce verbatim without seeing the clip. Every question must be answerable from the person's transferable B/D/E reasoning, trade-off priorities, and boundaries.
 - NEVER write third-person reading-comprehension questions like "What does [Name] think about..." or "How did [Name] react to...". Always ask the person directly ("What do you think...", "Why did you decide...").
 - Write "question", "ground_truth", "keyPoints", "rebuttal_question", and "rebuttal_expectation" strictly in the target person's declared native language, addressing the person directly in natural second-person phrasing in that language (e.g. "you"/"your", "你"/"你的", "あなた").
 - MULTI-GUEST / INTERVIEWER GUARD: If the document intro or passage indicates a multi-guest podcast/panel (other guests besides the target person), verify that the substantive view or personal story is ACTUALLY spoken by the target person—NOT by the host or another guest (such as a patient, co-founder, or panelist). If a chunk appears to be another guest speaking about their own life/role, or you cannot be confident the target person is the speaker, return {"items": []}.
@@ -577,6 +585,85 @@ def _clean_optional_eval_text(raw: Any, limit: int = 1600) -> str | None:
     return text or None
 
 
+def _parse_contrast_score(raw: Any) -> int | None:
+    if raw is None or raw == "":
+        return None
+    try:
+        val = int(round(float(raw)))
+    except (TypeError, ValueError):
+        return None
+    return max(1, min(5, val))
+
+
+def _eval_item_signal_score(item: EvalItem) -> float:
+    """Rank eval items by calibration value: high contrast + trade-off dilemma + E/D anchors + rebuttal."""
+    contrast = item.contrast_score if item.contrast_score is not None else 3
+    score = float(contrast) * 3.0
+    if item.is_dilemma:
+        score += 3.0
+    if item.key_points.eRule:
+        score += 2.0
+    if item.key_points.dPath:
+        score += 1.5
+    if item.rebuttal_question:
+        score += 2.0
+    return score
+
+
+def rank_and_curate_eval_items(
+    items: list[EvalItem],
+    *,
+    max_items: int | None = None,
+    min_contrast: int | None = None,
+) -> list[EvalItem]:
+    """Sort eval items by high-signal priority and optionally curate to a compact, topic-diverse budget."""
+    if not items:
+        return []
+    main_items = [it for it in items if not it.is_boundary_negative]
+    neg_items = [it for it in items if it.is_boundary_negative]
+
+    if min_contrast is not None and main_items:
+        filtered = [
+            it for it in main_items
+            if it.contrast_score is None or it.contrast_score >= min_contrast
+        ]
+        if filtered:
+            main_items = filtered
+
+    main_items.sort(key=lambda it: (-_eval_item_signal_score(it), it.id))
+
+    if max_items is None or max_items <= 0 or (len(main_items) + len(neg_items)) <= max_items:
+        return main_items + neg_items
+
+    neg_budget = min(len(neg_items), max(1, max_items // 5)) if neg_items else 0
+    main_budget = max(0, max_items - neg_budget)
+
+    selected_main: list[EvalItem] = []
+    seen_topics: set[str] = set()
+    # First pass: pick the highest-signal item per distinct topic for broad coverage.
+    for it in main_items:
+        if len(selected_main) >= main_budget:
+            break
+        topic_key = (it.topic or "").strip().lower()
+        if topic_key and topic_key in seen_topics:
+            continue
+        if topic_key:
+            seen_topics.add(topic_key)
+        selected_main.append(it)
+
+    # Second pass: fill remaining slots by highest signal score.
+    if len(selected_main) < main_budget:
+        picked_ids = {it.id for it in selected_main}
+        for it in main_items:
+            if len(selected_main) >= main_budget:
+                break
+            if it.id in picked_ids:
+                continue
+            selected_main.append(it)
+
+    return selected_main + neg_items[:neg_budget]
+
+
 def extract_eval_items(
     records: list[CleanedRecord],
     persona: PersonaConfig,
@@ -585,6 +672,8 @@ def extract_eval_items(
     *,
     max_docs: int | None = None,
     max_chunks: int | None = None,
+    max_eval_items: int | None = None,
+    min_contrast: int | None = None,
     bde_for_negatives: BDECore | None = None,
     max_workers: int = 6,
 ) -> list[EvalItem]:
@@ -648,6 +737,8 @@ def extract_eval_items(
                     seen_questions.add(q_key)
                     reb_q = _clean_optional_eval_text(raw.get("rebuttal_question") or raw.get("rebuttalQuestion"), 1600)
                     reb_exp = _clean_optional_eval_text(raw.get("rebuttal_expectation") or raw.get("rebuttalExpectation"), 2000) if reb_q else None
+                    contrast_score = _parse_contrast_score(raw.get("contrast_score") if "contrast_score" in raw else raw.get("contrastScore"))
+                    is_dilemma = bool(raw.get("is_dilemma") if "is_dilemma" in raw else raw.get("isDilemma", False))
                     items.append(
                         EvalItem(
                             id=item_id,
@@ -661,6 +752,8 @@ def extract_eval_items(
                             key_points=_parse_eval_key_points(raw.get("keyPoints") or raw.get("key_points")),
                             rebuttal_question=reb_q,
                             rebuttal_expectation=reb_exp,
+                            contrast_score=contrast_score,
+                            is_dilemma=is_dilemma,
                             is_boundary_negative=False,
                             rubric_focus=focus,
                         )
@@ -712,7 +805,7 @@ def extract_eval_items(
                 )
             )
 
-    return items
+    return rank_and_curate_eval_items(items, max_items=max_eval_items, min_contrast=min_contrast)
 
 
 _ASCII_WORD_RE = re.compile(r"[a-z0-9]+")
@@ -1077,6 +1170,8 @@ def run_extract_pipeline(
     stage: Literal["memories", "stance_changes", "bde", "eval", "all"] = "all",
     max_docs: int | None = None,
     max_chunks: int | None = None,
+    max_eval_items: int | None = None,
+    min_contrast: int | None = None,
 ) -> dict[str, Any]:
     splits_dir = data_dir / "03-splits"
     out_dir = data_dir / "04-extracted"
@@ -1149,10 +1244,26 @@ def run_extract_pipeline(
         holdout_records = _read_cleaned(splits_dir / "holdout_pool.jsonl")
 
         train_items = extract_eval_items(
-            train_records, persona, "train", llm, max_docs=max_docs, max_chunks=max_chunks, bde_for_negatives=bde
+            train_records,
+            persona,
+            "train",
+            llm,
+            max_docs=max_docs,
+            max_chunks=max_chunks,
+            max_eval_items=max_eval_items,
+            min_contrast=min_contrast,
+            bde_for_negatives=bde,
         )
         holdout_items = extract_eval_items(
-            holdout_records, persona, "holdout", llm, max_docs=max_docs, max_chunks=max_chunks, bde_for_negatives=bde
+            holdout_records,
+            persona,
+            "holdout",
+            llm,
+            max_docs=max_docs,
+            max_chunks=max_chunks,
+            max_eval_items=max_eval_items,
+            min_contrast=min_contrast,
+            bde_for_negatives=bde,
         )
 
         with (out_dir / "train.jsonl").open("w", encoding="utf-8") as f:

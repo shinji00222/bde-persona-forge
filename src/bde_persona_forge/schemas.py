@@ -113,6 +113,11 @@ class EpisodicMemoryCard(BaseModel):
     evidence: str = Field(description="Exact verbatim quote from the persona, verified against cleaned source text.")
     source: str
     event_group: str
+    memory_type: Literal["episode", "stance"] = Field(
+        default="stance",
+        validation_alias=AliasChoices("memory_type", "memoryType"),
+        description="Layered RAG memory type: 'episode' for concrete personal life/career experiences & cases, 'stance' for substantive views/judgments.",
+    )
     stance_question: str | None = Field(
         default=None,
         validation_alias=AliasChoices("stance_question", "stanceQuestion"),
@@ -271,6 +276,18 @@ class EvalItem(BaseModel):
         default=None,
         validation_alias=AliasChoices("rebuttal_expectation", "rebuttalExpectation"),
         description="Optional expected bottom-line behavior under round-2 rebuttal.",
+    )
+    contrast_score: int | None = Field(
+        default=None,
+        ge=1,
+        le=5,
+        validation_alias=AliasChoices("contrast_score", "contrastScore"),
+        description="Optional 1-5 score of how sharply the persona's answer diverges from generic AI consensus.",
+    )
+    is_dilemma: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("is_dilemma", "isDilemma"),
+        description="True when the question forces a trade-off between competing goals or tests a hard red line.",
     )
     is_boundary_negative: bool = Field(
         default=False,
