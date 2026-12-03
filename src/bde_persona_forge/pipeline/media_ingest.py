@@ -290,7 +290,8 @@ def build_jsonl_records_from_segments(
     meta: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Build speaker-isolated `{id, event_group, event_date, title, content_kind, context, text}` records."""
-    turns = _merge_consecutive_turns(segments, max_turn_chars=manifest.max_turn_chars)
+    turn_cap = min(manifest.max_turn_chars, 420) if item.kind == "monologue" else manifest.max_turn_chars
+    turns = _merge_consecutive_turns(segments, max_turn_chars=turn_cap)
     target_sp, method = resolve_target_speaker(
         turns,
         kind=item.kind,
