@@ -22,6 +22,7 @@ dev = [
 ]
 media = [
     "funasr>=1.1",
+    "kaldi-native-fbank>=1.18",
     "modelscope>=1.18",
     "yt-dlp>=2024.10",
     "soundfile>=0.12",
