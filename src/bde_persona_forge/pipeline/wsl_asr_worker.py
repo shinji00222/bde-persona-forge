@@ -292,21 +292,24 @@ def run_job(job_path: Path, *, force: bool = False, skip_download: bool = False)
             meta["title"] = task["title"]
 
         src_audio: Path | None = Path(task["local_path"]) if task.get("local_path") else None
-        if (not src_audio or not src_audio.exists()) and task.get("url") and not skip_download:
+        cached_wav = audio_dir / f"{item_id}.wav"
+        cached_16k = audio_dir / f"{item_id}.16k.wav"
+        if (not src_audio or not src_audio.exists()) and cached_wav.exists():
+            src_audio = cached_wav
+        elif (not src_audio or not src_audio.exists()) and cached_16k.exists():
+            src_audio = cached_16k
+        elif (not src_audio or not src_audio.exists()) and task.get("url") and not skip_download:
             downloaded, dl_meta = _download_audio(task["url"], audio_dir, item_id)
             src_audio = downloaded
             for k, v in dl_meta.items():
                 meta.setdefault(k, v)
-        elif not src_audio or not src_audio.exists():
-            cached_wav = audio_dir / f"{item_id}.wav"
-            if cached_wav.exists():
-                src_audio = cached_wav
 
         if not src_audio or not src_audio.exists():
             raise FileNotFoundError(f"No audio source available for task '{item_id}'")
 
         wav_16k = audio_dir / f"{item_id}.16k.wav"
-        _to_mono_16k_wav(src_audio, wav_16k)
+        if src_audio != wav_16k:
+            _to_mono_16k_wav(src_audio, wav_16k)
 
         print(f"[wsl-asr] transcribing {item_id} ({wav_16k.name})...")
         asr_res = asr_model.generate(input=str(wav_16k), batch_size_s=300)
